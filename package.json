@@ -1,0 +1,36 @@
+{
+  "name": "search-agent-cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "search-agent": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node ./dist/index.js",
+    "dev": "ts-node src/index.ts",
+    "chat": "node ./dist/index.js chat",
+    "converse": "node ./dist/index.js converse",
+    "chat-enhanced": "node ./dist/index.js chat-enhanced",
+    "lint": "eslint . --ext .ts",
+    "prepare": "",
+    "test": "echo \"No tests configured\" && exit 0"
+  },
+  "dependencies": {
+    "ai": "^3.4.33",
+    "@ai-sdk/google": "^0.0.54",
+    "zod": "^3.23.8",
+    "serpapi": "^2.0.0",
+    "commander": "^11.1.0",
+    "dotenv": "^16.6.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.22",
+    "@typescript-eslint/eslint-plugin": "^6.0.0",
+    "@typescript-eslint/parser": "^6.0.0",
+    "eslint": "^8.0.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,0 +1,1319 @@
+/**
+ * Enhanced Agentic System with Advanced Capabilities
+ * - Intelligent query analysis and planning
+ * - Smart tool selection and orchestration
+ * - Result synthesis and validation
+ * - Advanced output formatting
+ */
+
+import { generateText, streamText, tool } from 'ai';
+import { z } from 'zod';
+import { getModel, searchShopping } from './bot.js';
+import * as readline from 'readline';
+
+// ============================================================================
+// Types and Interfaces
+// ============================================================================
+
+interface QueryAnalysis {
+  intent: 'search' | 'comparison' | 'recommendation' | 'fact_check' | 'calculation' | 'general';
+  entities: string[];
+  refinedQuery: string;
+  needsSearch: boolean;
+  complexity: 'simple' | 'medium' | 'complex';
+  steps: string[];
+}
+
+interface ToolCall {
+  tool: string;
+  params: Record<string, any>;
+  rationale: string;
+}
+
+interface ExecutionPlan {
+  steps: ToolCall[];
+  parallel: boolean;
+  fallbacks: Record<string, string[]>;
+}
+
+interface SearchResult {
+  title: string;
+  price?: string;
+  source: string;
+  rating?: string;
+  reviews?: string;
+  link: string;
+  delivery?: string;
+  thumbnail?: string;
+  snippet?: string;
+  isSecondHand?: boolean;
+  secondHandCondition?: string;
+  isDeal?: boolean;
+  dealInfo?: string;
+  oldPrice?: string;
+  savings?: string;
+  merchantTier?: 'official' | 'major' | 'verified' | 'third-party' | 'unknown';
+  merchantTrustScore?: number; // 0-100
+  merchantBadge?: string;
+}
+
+interface SynthesizedResult {
+  summary: string;
+  data: SearchResult[];
+  insights: string[];
+  confidence: number;
+}
+
+// ============================================================================
+// Query Analysis & Planning
+// ============================================================================
+
+/**
+ * Analyze user query to understand intent, extract entities, and plan execution
+ */
+async function analyzeQuery(query: string, conversationHistory: Array<{role: string, content: string}>): Promise<QueryAnalysis> {
+  const model = getModel();
+  
+  const analysisPrompt = `You are a query analyzer for an intelligent shopping assistant. Analyze this user query and provide structured analysis.
+
+<conversation_history>
+${conversationHistory.slice(-5).map(msg => `${msg.role}: ${msg.content}`).join('\n')}
+</conversation_history>
+
+<current_query>
+${query}
+</current_query>
+
+Analyze the query and respond with a JSON object containing:
+1. intent: What is the user trying to do? (search/comparison/recommendation/fact_check/calculation/general)
+2. entities: Extract key entities (products, brands, prices, locations)
+3. refinedQuery: An improved, more specific search query optimized for shopping APIs
+4. needsSearch: Does this require web search? (true/false)
+5. complexity: How complex is this query? (simple/medium/complex)
+6. steps: List of action steps needed (e.g., ["refine_query", "search_products", "filter_results", "format_comparison"])
+
+Consider context from conversation history. For shopping queries, add specifics like "India" if relevant.
+
+Respond ONLY with valid JSON, no markdown.`;
+
+  try {
+    const resolvedModel = await model;
+    const { text } = await generateText({
+      model: resolvedModel,
+      prompt: analysisPrompt,
+      temperature: 0.3,
+    });
+
+    // Parse JSON response
+    const jsonMatch = text.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) {
+      throw new Error('No JSON found in response');
+    }
+
+    const analysis = JSON.parse(jsonMatch[0]);
+    return analysis as QueryAnalysis;
+  } catch (error) {
+    // Fallback to basic analysis
+    const needsSearch = /\b(find|search|show|recommend|best|compare|price|buy)\b/i.test(query);
+    return {
+      intent: needsSearch ? 'search' : 'general',
+      entities: [],
+      refinedQuery: query,
+      needsSearch,
+      complexity: 'simple',
+      steps: needsSearch ? ['search_products', 'format_results'] : ['respond_directly'],
+    };
+  }
+}
+
+/**
+ * Create execution plan based on query analysis
+ */
+function createExecutionPlan(analysis: QueryAnalysis, options: {location?: string, stores?: string}): ExecutionPlan {
+  const steps: ToolCall[] = [];
+  
+  if (analysis.needsSearch) {
+    // Primary search
+    steps.push({
+      tool: 'searchShopping',
+      params: {
+        query: analysis.refinedQuery,
+        num: analysis.complexity === 'complex' ? 15 : 10,
+        location: options.location || 'New Delhi, India',
+        gl: 'in',
+        currency: 'INR',
+      },
+      rationale: `Search for products matching: ${analysis.refinedQuery}`,
+    });
+
+    // Add refinement search for complex queries
+    if (analysis.complexity === 'complex' && analysis.entities.length > 2) {
+      const refinedQuery2 = `${analysis.entities.slice(0, 2).join(' ')} specifications India`;
+      steps.push({
+        tool: 'searchShopping',
+        params: {
+          query: refinedQuery2,
+          num: 5,
+          gl: 'in',
+        },
+        rationale: `Additional search for detailed specifications`,
+      });
+    }
+  }
+
+  return {
+    steps,
+    parallel: steps.length > 1 && analysis.complexity === 'complex',
+    fallbacks: {
+      searchShopping: ['Try broader query', 'Remove specific filters', 'Search alternative terms'],
+    },
+  };
+}
+
+// ============================================================================
+// Smart Tool Registry
+// ============================================================================
+
+/**
+ * Enhanced shopping search tool with intelligent parameter selection
+ */
+const enhancedSearchTool = tool({
+  description: `🛒 GOOGLE SHOPPING SEARCH - Intelligent Product Finder
+  
+  ⚠️ CRITICAL: Only activate AFTER receiving explicit user confirmation!
+  Searches REAL products from Indian stores (Amazon.in, Flipkart, Croma, etc.)
+  
+  🔄 ACTIVATION WORKFLOW (3 STEPS - MANDATORY):
+  
+  Step 1: GATHER user requirements (product, budget, needs)
+  Step 2: SUMMARIZE & ASK CONFIRMATION: "Should I search for these products now?"
+  Step 3: WAIT for explicit "yes"/"sure"/"go ahead" → THEN activate this tool
+  
+  ✅ ONLY ACTIVATE AFTER CONFIRMATION:
+  - User explicitly says: "yes", "sure", "go ahead", "search", "show me", "find them"
+  - User confirms: "I'm ready", "that sounds good", "yes please"
+  - After you've summarized requirements AND user approved
+  
+  ❌ NEVER ACTIVATE WITHOUT CONFIRMATION:
+  - User gave requirements but hasn't confirmed yet
+  - Still gathering info (missing budget OR product type OR usage)
+  - User says "let me think" / "wait" / "not yet" / "maybe later"
+  - Initial greeting or vague request
+  - Asking clarifying questions
+  
+  📋 CONFIRMATION PATTERN (ALWAYS FOLLOW):
+  1. User shares need: "I want a laptop for college programming"
+  2. You gather details: Ask budget, usage, preferences
+  3. You summarize: "So you need: laptop for programming under ₹40K, 8GB+ RAM"
+  4. You ask: "Should I search for these products now?" or "Ready to see options?"
+  5. User confirms: "yes" / "sure" / "go ahead"
+  6. ✅ NOW activate this tool!
+  
+  📊 RETURNS:
+  - Top 5 products (highest rated → lowest priced)
+  - Prices in ₹ (INR)
+  - Ratings, reviews, store info, delivery estimates, deal alerts
+  
+  💡 QUERY CONSTRUCTION:
+  - Format: "[product] [feature] [budget] India"
+  - Example: "gaming phone good camera under 30000 India"
+  - Fetches 25 → filters to best 5 by rating & price
+  
+  🎯 Remember: Confirmation FIRST, then search!`,
+  
+  parameters: z.object({
+    query: z.string().describe('Optimized search query with product name, specs, and "India" suffix'),
+    num: z.number().optional().describe('Number of results (default: 10, use 15+ for comparisons)'),
+    location: z.string().optional().describe('Location for results (default: New Delhi, India)'),
+    minPrice: z.number().optional().describe('Minimum price filter in INR'),
+    maxPrice: z.number().optional().describe('Maximum price filter in INR'),
+  }),
+  
+  execute: async ({ query, num, location, minPrice, maxPrice }) => {
+    try {
+      console.log(`\n🔍 Searching Google Shopping (India): "${query}"${minPrice ? ` | Budget: ₹${minPrice.toLocaleString()}-₹${maxPrice?.toLocaleString()}` : ''}...`);
+      
+      // Request more results to ensure we get quality products after filtering
+      const searchNum = num || 25;
+      
+      const results = await searchShopping(query, {
+        num: searchNum,
+        location: location || 'India',
+        google_domain: 'google.co.in',
+        hl: 'en',  // English
+        gl: 'in',  // India
+        currency: 'INR',
+      });
+
+      if (!results?.shopping_results || results.shopping_results.length === 0) {
+        const smartSuggestions = generateRefinementSuggestions(query, 0, minPrice, maxPrice);
+        return {
+          status: 'no_results',
+          message: '❌ No products found matching your criteria.',
+          suggestions: smartSuggestions,
+          refinedQuery: query.split(' ').slice(0, 2).join(' '), // Simplified version
+        };
+      }
+
+      console.log(`   📦 Raw results: ${results.shopping_results.length} products`);
+
+      // Filter by price if specified (before formatting/sorting)
+      let filtered = results.shopping_results;
+      if (minPrice || maxPrice) {
+        filtered = filtered.filter((item: any) => {
+          const price = item.extracted_price;
+          if (!price) return false;
+          if (minPrice && price < minPrice) return false;
+          if (maxPrice && price > maxPrice) return false;
+          return true;
+        });
+        console.log(`   💰 After price filter: ${filtered.length} products`);
+      }
+
+      // Format and get TOP 5 with best ratings, sorted by price
+      const formatted = formatEnhancedResults(filtered, results);
+      
+      // Add badges to identify best value, cheapest, highest rated, etc.
+      addBadges(formatted);
+      
+      console.log(`   ⭐ Top 5 best products (by rating & price)`);
+      
+      if (formatted.length === 0) {
+        const smartSuggestions = generateRefinementSuggestions(query, filtered.length, minPrice, maxPrice);
+        return {
+          status: 'filtered_out',
+          message: `⚠️ Found ${filtered.length} products but none with good ratings in your price range.`,
+          suggestions: smartSuggestions.length > 0 ? smartSuggestions : [
+            '💰 Increase your budget slightly',
+            '🔄 Try a different product category or brand',
+            '📊 Remove price filters to see all options',
+          ],
+          rawCount: filtered.length,
+        };
+      }
+
+      // Calculate insights
+      const prices = formatted.map((r: any) => r.priceNumeric).filter(Boolean);
+      const avgPrice = prices.length > 0 ? Math.round(prices.reduce((a: number, b: number) => a + b, 0) / prices.length) : 0;
+      const minPriceFound = prices.length > 0 ? Math.min(...prices) : 0;
+      const maxPriceFound = prices.length > 0 ? Math.max(...prices) : 0;
+
+      // Generate refinement suggestions if results are limited
+      const refinementSuggestions = formatted.length <= 2 ? 
+        generateRefinementSuggestions(query, formatted.length, minPrice, maxPrice) : [];
+
+      // ============================================
+      // DISPLAY RESULTS DIRECTLY (NO LLM PROCESSING)
+      // ============================================
+      console.log('\n' + '='.repeat(120));
+      console.log(`🛍️  SEARCH RESULTS: ${formatted.length} Products Found`);
+      console.log('='.repeat(120));
+      console.log(`📊 Total Searched: ${results.shopping_results.length} | Filtered: ${filtered.length} | Showing Top: ${formatted.length}`);
+      console.log(`💰 Price Range: ₹${minPriceFound.toLocaleString('en-IN')} - ₹${maxPriceFound.toLocaleString('en-IN')} | Average: ₹${avgPrice.toLocaleString('en-IN')}`);
+      console.log('='.repeat(120));
+      console.log();
+
+      // Display as table
+      formatted.forEach((product, idx) => {
+        const num = idx + 1;
+        const badge = (product as any).badge || '';
+        const dealTag = product.isDeal ? ' 🔥 DEAL' : '';
+        
+        console.log(`${num}. ${product.title}${badge ? ` ${badge}` : ''}${dealTag}`);
+        console.log(`   💵 Price: ${product.price}${product.savings ? ` (Save ${product.savings})` : ''}`);
+        console.log(`   ⭐ Rating: ${product.rating} | 📝 Reviews: ${product.reviews || 'N/A'}`);
+        console.log(`   🏪 Store: ${product.merchantBadge} ${product.source}${product.merchantTier === 'third-party' || product.merchantTier === 'unknown' ? ` (Trust: ${product.merchantTrustScore}/100)` : ''}`);
+        if (product.delivery) console.log(`   🚚 Delivery: ${product.delivery}`);
+        if (product.isSecondHand) console.log(`   ⚠️  SECOND-HAND: ${product.secondHandCondition}`);
+        console.log(`   🔗 Link: ${product.link}`);
+        console.log();
+      });
+
+      console.log('='.repeat(120));
+      if (refinementSuggestions.length > 0) {
+        console.log('💡 SUGGESTIONS:');
+        refinementSuggestions.forEach(s => console.log(`   ${s}`));
+        console.log('='.repeat(120));
+      }
+      console.log();
+
+      // Return MINIMAL response - agent should NOT process results further
+      return {
+        displayedDirectly: true,
+        summary: `Displayed ${formatted.length} products in table above.`,
+      };
+    } catch (error: any) {
+      console.error(`❌ Search error: ${error.message}`);
+      return {
+        error: true,
+        message: error.message,
+      };
+    }
+  },
+});
+
+// ============================================================================
+// Result Processing & Synthesis
+// ============================================================================
+
+/**
+ * Calculate value score for a product (rating vs price)
+ * Higher score = better value (high rating, low price)
+ */
+function calculateValueScore(rating: number, price: number, maxPrice: number): number {
+  // Normalize rating to 0-1 (assuming 5 is max)
+  const ratingScore = rating / 5;
+  
+  // Normalize price to 0-1 (lower price = higher score)
+  const priceScore = 1 - (price / maxPrice);
+  
+  // Weight: 60% rating, 40% price (quality > price)
+  return (ratingScore * 0.6) + (priceScore * 0.4);
+}
+
+/**
+ * Add badges to products based on their characteristics
+ */
+function addBadges(results: SearchResult[]): void {
+  if (results.length === 0) return;
+
+  const prices = results.map(r => (r as any).priceNumeric).filter(Boolean);
+  const ratings = results.map(r => (r as any).ratingNumeric).filter(Boolean);
+  const maxPrice = Math.max(...prices);
+  
+  // Calculate value scores
+  results.forEach(result => {
+    const rating = (result as any).ratingNumeric || 0;
+    const price = (result as any).priceNumeric || 0;
+    (result as any).valueScore = calculateValueScore(rating, price, maxPrice);
+  });
+
+  // Find best in each category
+  const highestRated = results.reduce((best, curr) => 
+    ((curr as any).ratingNumeric > (best as any).ratingNumeric) ? curr : best
+  );
+  const cheapest = results.reduce((best, curr) => 
+    ((curr as any).priceNumeric < (best as any).priceNumeric) ? curr : best
+  );
+  const bestValue = results.reduce((best, curr) => 
+    ((curr as any).valueScore > (best as any).valueScore) ? curr : best
+  );
+  const mostReviewed = results.reduce((best, curr) => 
+    ((curr as any).reviewCount || 0) > ((best as any).reviewCount || 0) ? curr : best
+  );
+
+  // Assign badges
+  (highestRated as any).badge = '🌟 Highest Rated';
+  (cheapest as any).badge = '⚡ Cheapest';
+  (bestValue as any).badge = '🥇 Best Value';
+  if ((mostReviewed as any).reviewCount > 10000) {
+    (mostReviewed as any).badge = (mostReviewed as any).badge || '📊 Most Popular';
+  }
+}
+
+/**
+ * Categorize merchant and calculate trust score
+ */
+function categorizeMerchant(merchantName: string): { tier: 'official' | 'major' | 'verified' | 'third-party' | 'unknown', trustScore: number, badge: string } {
+  const merchant = merchantName.toLowerCase();
+  
+  // Official/Brand Stores (Direct from manufacturer)
+  const officialStores = [
+    'apple', 'samsung', 'oneplus', 'realme', 'xiaomi', 'mi', 'oppo', 'vivo',
+    'sony', 'lg', 'dell', 'hp', 'lenovo', 'asus', 'acer', 'microsoft',
+    'canon', 'nikon', 'gopro', 'jbl', 'bose', 'boat'
+  ];
+  
+  // Major Indian E-commerce Platforms (High trust)
+  const majorRetailers = [
+    'amazon', 'flipkart', 'croma', 'reliance', 'tatacliq', 'tata cliq',
+    'myntra', 'ajio', 'vijay sales', 'jiomart', 'snapdeal'
+  ];
+  
+  // Verified Sellers (Medium-high trust)
+  const verifiedSellers = [
+    'paytm', 'shopclues', 'pepperfry', 'urban ladder', 'nykaa',
+    'firstcry', 'bigbasket', 'grofers', 'blinkit'
+  ];
+  
+  // Check official stores first
+  if (officialStores.some(store => merchant.includes(store))) {
+    return {
+      tier: 'official',
+      trustScore: 95,
+      badge: '✅ Official Store'
+    };
+  }
+  
+  // Check major retailers
+  if (majorRetailers.some(retailer => merchant.includes(retailer))) {
+    return {
+      tier: 'major',
+      trustScore: 90,
+      badge: '🏪 Trusted Retailer'
+    };
+  }
+  
+  // Check verified sellers
+  if (verifiedSellers.some(seller => merchant.includes(seller))) {
+    return {
+      tier: 'verified',
+      trustScore: 75,
+      badge: '✓ Verified Seller'
+    };
+  }
+  
+  // Third-party or unknown sellers
+  // Check if it has common marketplace indicators
+  if (merchant.includes('store') || merchant.includes('shop') || merchant.includes('india')) {
+    return {
+      tier: 'third-party',
+      trustScore: 60,
+      badge: '⚠️ Third-party Seller'
+    };
+  }
+  
+  return {
+    tier: 'unknown',
+    trustScore: 50,
+    badge: '❓ Unknown Seller'
+  };
+}
+
+/**
+ * Generate smart query refinement suggestions based on search results and query analysis
+ */
+function generateRefinementSuggestions(query: string, resultsCount: number, minPrice?: number, maxPrice?: number): string[] {
+  const suggestions: string[] = [];
+  const queryLower = query.toLowerCase();
+  const words = queryLower.split(/\s+/);
+  
+  // Detect overly specific queries
+  const hasMultipleSpecs = words.filter(w => 
+    /^\d+gb|^\d+tb|^\d+inch|^\d+"|\d+mp|\d+hz|gen\d+|i\d+|ryzen\d+/.test(w)
+  ).length >= 3;
+  
+  // Detect brand + multiple model specs
+  const brands = ['apple', 'samsung', 'oneplus', 'xiaomi', 'realme', 'oppo', 'vivo', 'dell', 'hp', 'lenovo', 'asus'];
+  const hasBrand = brands.some(brand => queryLower.includes(brand));
+  const hasModelNumber = /[a-z]\d{2,}|[A-Z]{2,}\d{2,}/.test(query);
+  
+  // No results scenario
+  if (resultsCount === 0) {
+    // Too specific query
+    if (hasMultipleSpecs || (hasBrand && hasModelNumber)) {
+      suggestions.push('🎯 Your search is very specific. Try removing model numbers or some specifications.');
+      suggestions.push(`💡 Example: "${query.split(' ').slice(0, 2).join(' ')}" instead of "${query}"`);
+    }
+    
+    // Spelling/typo detection (basic heuristics)
+    if (words.some(w => w.length > 8 && !/[aeiou]/i.test(w))) {
+      suggestions.push('✏️ Check spelling - some words might have typos.');
+    }
+    
+    // Budget too restrictive
+    if (maxPrice && maxPrice < 10000) {
+      suggestions.push(`💰 Budget of ₹${maxPrice.toLocaleString('en-IN')} might be too low. Try increasing to ₹${(maxPrice * 1.5).toLocaleString('en-IN')}`);
+    }
+    if (minPrice && minPrice > 100000) {
+      suggestions.push(`💎 Minimum price ₹${minPrice.toLocaleString('en-IN')} is quite high. Try lowering it to see more options.`);
+    }
+    
+    // Generic fallback suggestions
+    suggestions.push('🔍 Try using broader terms (e.g., "laptop" instead of "gaming laptop 16GB RTX3060")');
+    suggestions.push('🏷️ Remove brand filters or try popular alternatives');
+    
+    return suggestions;
+  }
+  
+  // Few results (1-2) scenario
+  if (resultsCount <= 2) {
+    if (hasMultipleSpecs) {
+      suggestions.push('📊 Limited options found. Try relaxing some specifications for more choices.');
+    }
+    
+    if (minPrice && maxPrice && (maxPrice - minPrice) < 5000) {
+      suggestions.push(`💵 Narrow price range (₹${minPrice.toLocaleString('en-IN')}-₹${maxPrice.toLocaleString('en-IN')}). Expand it for more options.`);
+    }
+    
+    suggestions.push('🔄 Consider similar products or alternative brands for better variety.');
+    
+    return suggestions;
+  }
+  
+  // Good results but could be better
+  if (resultsCount >= 3 && resultsCount < 10) {
+    if (hasMultipleSpecs) {
+      suggestions.push('💡 Found good matches! Remove specs for even more options if needed.');
+    }
+  }
+  
+  return suggestions;
+}
+
+/**
+ * Format and filter search results - ONLY top 5 products with best ratings, sorted by price
+ */
+function formatEnhancedResults(shoppingResults: any[], rawData: any): SearchResult[] {
+  const priorityMerchants = [
+    'Amazon.in', 'Flipkart', 'Croma', 'Reliance Digital', 'Reliance',
+    'TataCliq', 'Tata CLiQ', 'Paytm', 'Snapdeal', 'Myntra', 'Vijay Sales',
+    'JioMart', 'Croma'
+  ];
+
+  // Step 1: Parse and extract useful fields from shopping_results
+  const formatted: SearchResult[] = shoppingResults
+    .map((item: any) => {
+      const result: SearchResult = {
+        title: item.title || 'Unknown Product',
+        source: item.source || 'Unknown',
+        link: item.product_link || item.link || '#',
+      };
+
+      // Extract price - use extracted_price (number) for sorting
+      if (item.extracted_price) {
+        result.price = `₹${item.extracted_price.toLocaleString('en-IN')}`;
+        (result as any).priceNumeric = item.extracted_price;
+      } else if (item.price) {
+        const priceStr = item.price.toString().replace(/[₹,]/g, '');
+        const priceNum = parseFloat(priceStr);
+        if (!isNaN(priceNum)) {
+          result.price = `₹${priceNum.toLocaleString('en-IN')}`;
+          (result as any).priceNumeric = priceNum;
+        }
+      }
+
+      // Rating and reviews - CRITICAL for filtering
+      if (item.rating) {
+        result.rating = `${item.rating}/5`;
+        (result as any).ratingNumeric = parseFloat(item.rating);
+      }
+      if (item.reviews) {
+        const reviewCount = typeof item.reviews === 'number' ? item.reviews : parseInt(item.reviews);
+        result.reviews = `${reviewCount.toLocaleString('en-IN')} reviews`;
+        (result as any).reviewCount = reviewCount;
+      }
+
+      // Delivery info
+      if (item.delivery) {
+        result.delivery = item.delivery;
+      }
+
+      // Image thumbnail
+      if (item.thumbnail) {
+        result.thumbnail = item.thumbnail;
+      }
+
+      // Second-hand/refurbished detection
+      if (item.second_hand_condition) {
+        result.isSecondHand = true;
+        result.secondHandCondition = item.second_hand_condition;
+      }
+
+      // Merchant reliability categorization
+      const merchantInfo = categorizeMerchant(result.source);
+      result.merchantTier = merchantInfo.tier;
+      result.merchantTrustScore = merchantInfo.trustScore;
+      result.merchantBadge = merchantInfo.badge;
+
+      // Deal/Sale detection
+      if (item.tag || (item.extensions && item.extensions.length > 0)) {
+        result.isDeal = true;
+        result.dealInfo = item.tag || item.extensions[0];
+        
+        // Calculate savings if old price exists
+        if (item.old_price || item.extracted_old_price) {
+          const oldPrice = item.extracted_old_price || parseFloat(item.old_price?.replace(/[₹,]/g, ''));
+          const currentPrice = (result as any).priceNumeric;
+          if (oldPrice && currentPrice && oldPrice > currentPrice) {
+            const savings = oldPrice - currentPrice;
+            const savingsPercent = Math.round((savings / oldPrice) * 100);
+            result.oldPrice = `₹${oldPrice.toLocaleString('en-IN')}`;
+            result.savings = `Save ₹${savings.toLocaleString('en-IN')} (${savingsPercent}%)`;
+          }
+        }
+      }
+
+      return result;
+    })
+    // Step 2: Filter - ONLY products with ratings, valid prices, and NEW (not second-hand)
+    .filter((item: SearchResult) => {
+      const hasRating = (item as any).ratingNumeric;
+      const hasPrice = (item as any).priceNumeric;
+      const isNew = !item.isSecondHand; // Filter out refurbished/used by default
+      return hasRating && hasPrice && isNew;
+    });
+
+  // Step 3: Sort by rating (high to low), then by price (low to high)
+  formatted.sort((a, b) => {
+    const aRating = (a as any).ratingNumeric || 0;
+    const bRating = (b as any).ratingNumeric || 0;
+    const aPrice = (a as any).priceNumeric || Infinity;
+    const bPrice = (b as any).priceNumeric || Infinity;
+
+    // First: Higher rating wins
+    if (bRating !== aRating) {
+      return bRating - aRating;
+    }
+
+    // Second: Lower price wins (if ratings are equal)
+    return aPrice - bPrice;
+  });
+
+  // Step 4: Return ONLY top 5 best products
+  const top5 = formatted.slice(0, 5);
+
+  // Step 5: Prioritize trusted merchants within top 5 (re-rank if needed)
+  top5.sort((a, b) => {
+    const aRating = (a as any).ratingNumeric || 0;
+    const bRating = (b as any).ratingNumeric || 0;
+    const aPrice = (a as any).priceNumeric || Infinity;
+    const bPrice = (b as any).priceNumeric || Infinity;
+    const aTrust = a.merchantTrustScore || 50;
+    const bTrust = b.merchantTrustScore || 50;
+
+    // If both have same rating and similar price (within 10%), prefer higher trust score
+    if (aRating === bRating && Math.abs(aPrice - bPrice) / bPrice < 0.1) {
+      return bTrust - aTrust; // Higher trust first
+    }
+
+    // Otherwise maintain rating > price sort
+    if (bRating !== aRating) return bRating - aRating;
+    return aPrice - bPrice;
+  });
+
+  return top5;
+}
+
+/**
+ * Generate actionable comparison insights between products
+ */
+function generateComparisonInsights(results: SearchResult[]): string[] {
+  const insights: string[] = [];
+  
+  if (results.length < 2) return insights;
+  
+  // Compare top 2 products
+  const first = results[0];
+  const second = results[1];
+  const firstPrice = (first as any).priceNumeric;
+  const secondPrice = (second as any).priceNumeric;
+  const firstRating = (first as any).ratingNumeric;
+  const secondRating = (second as any).ratingNumeric;
+  const firstReviews = (first as any).reviewCount || 0;
+  const secondReviews = (second as any).reviewCount || 0;
+  
+  // Price comparison
+  if (firstPrice && secondPrice) {
+    const priceDiff = Math.abs(firstPrice - secondPrice);
+    const percentDiff = ((priceDiff / Math.max(firstPrice, secondPrice)) * 100).toFixed(0);
+    
+    if (priceDiff > 1000) {
+      const cheaper = firstPrice < secondPrice ? first : second;
+      const expensive = firstPrice < secondPrice ? second : first;
+      insights.push(`💡 **${cheaper.title.substring(0, 30)}...** is ₹${priceDiff.toLocaleString('en-IN')} (${percentDiff}%) cheaper than **${expensive.title.substring(0, 30)}...**`);
+    }
+  }
+  
+  // Rating comparison
+  if (firstRating && secondRating) {
+    if (Math.abs(firstRating - secondRating) >= 0.5) {
+      const better = firstRating > secondRating ? first : second;
+      const worse = firstRating > secondRating ? second : first;
+      const betterRating = Math.max(firstRating, secondRating);
+      const worseRating = Math.min(firstRating, secondRating);
+      insights.push(`⭐ **${better.title.substring(0, 30)}...** has better ratings (${betterRating}/5 vs ${worseRating}/5)`);
+    }
+  }
+  
+  // Review count comparison
+  if (firstReviews > 0 && secondReviews > 0) {
+    const reviewRatio = Math.max(firstReviews, secondReviews) / Math.min(firstReviews, secondReviews);
+    if (reviewRatio >= 5) {
+      const popular = firstReviews > secondReviews ? first : second;
+      const lessPopular = firstReviews > secondReviews ? second : first;
+      const popularCount = Math.max(firstReviews, secondReviews);
+      insights.push(`📊 **${popular.title.substring(0, 30)}...** has ${Math.round(reviewRatio)}x more reviews (${popularCount.toLocaleString('en-IN')} reviews) - more proven choice`);
+    }
+  }
+  
+  // Merchant trust comparison
+  if (first.merchantTrustScore && second.merchantTrustScore) {
+    const trustDiff = Math.abs(first.merchantTrustScore - second.merchantTrustScore);
+    if (trustDiff >= 20) {
+      const trusted = first.merchantTrustScore > second.merchantTrustScore ? first : second;
+      insights.push(`🏪 ${trusted.merchantBadge} **${trusted.source}** is more reliable (trust score: ${trusted.merchantTrustScore}/100)`);
+    }
+  }
+  
+  // Deal comparison
+  const dealsWithSavings = results.filter(r => r.isDeal && r.savings);
+  if (dealsWithSavings.length > 0) {
+    const bestDeal = dealsWithSavings.reduce((best, curr) => {
+      const bestSavingsNum = parseInt((best.savings || '0').replace(/[^\d]/g, ''));
+      const currSavingsNum = parseInt((curr.savings || '0').replace(/[^\d]/g, ''));
+      return currSavingsNum > bestSavingsNum ? curr : best;
+    });
+    insights.push(`🔥 **Best Deal:** ${bestDeal.title.substring(0, 40)}... - Save ${bestDeal.savings}!`);
+  }
+  
+  // Value for money recommendation
+  const bestValue = results.find(r => (r as any).badge?.includes('Best Value'));
+  const cheapest = results.find(r => (r as any).badge?.includes('Cheapest'));
+  
+  if (bestValue && cheapest && bestValue !== cheapest) {
+    insights.push(`🥇 **Recommendation:** "${bestValue.title.substring(0, 40)}..." offers best value (rating + price balance), though "${cheapest.title.substring(0, 40)}..." is cheapest`);
+  }
+  
+  return insights;
+}
+
+/**
+ * Synthesize results with insights and quality checks (for top 5 products)
+ */
+function synthesizeResults(results: SearchResult[], analysis: QueryAnalysis): SynthesizedResult {
+  const insights: string[] = [];
+  
+  // Price analysis (from numeric values stored during formatting)
+  const prices = results
+    .map(r => (r as any).priceNumeric)
+    .filter(Boolean);
+
+  if (prices.length > 0) {
+    const avgPrice = Math.round(prices.reduce((a: number, b: number) => a + b, 0) / prices.length);
+    const minPrice = Math.min(...prices);
+    const maxPrice = Math.max(...prices);
+    
+    insights.push(`💰 Price range: ₹${minPrice.toLocaleString('en-IN')} - ₹${maxPrice.toLocaleString('en-IN')}`);
+    
+    if (maxPrice - minPrice > 5000) {
+      insights.push(`📊 Price variance: ₹${(maxPrice - minPrice).toLocaleString('en-IN')} difference between lowest and highest`);
+    }
+  }
+
+  // Rating analysis
+  const ratings = results.map(r => (r as any).ratingNumeric).filter(Boolean);
+  if (ratings.length > 0) {
+    const avgRating = (ratings.reduce((a: number, b: number) => a + b, 0) / ratings.length).toFixed(1);
+    insights.push(`⭐ Average rating: ${avgRating}/5 stars`);
+    
+    const allHighRated = ratings.every((r: number) => r >= 4.5);
+    if (allHighRated) {
+      insights.push(`✅ All products are highly rated (4.5+ stars)`);
+    }
+  }
+
+  // Review count analysis
+  const reviewCounts = results.map(r => (r as any).reviewCount).filter(Boolean);
+  if (reviewCounts.length > 0) {
+    const totalReviews = reviewCounts.reduce((a: number, b: number) => a + b, 0);
+    insights.push(`📝 ${totalReviews.toLocaleString('en-IN')} total customer reviews across all products`);
+  }
+
+  // Merchant diversity and reliability
+  const merchants = [...new Set(results.map(r => r.source))];
+  const officialStores = results.filter(r => r.merchantTier === 'official').length;
+  const majorRetailers = results.filter(r => r.merchantTier === 'major').length;
+  const thirdParty = results.filter(r => r.merchantTier === 'third-party' || r.merchantTier === 'unknown').length;
+  
+  let merchantInsight = `🏪 Available on ${merchants.length} stores`;
+  if (officialStores > 0) merchantInsight += ` (${officialStores} official)`;
+  if (thirdParty > 0) merchantInsight += ` ⚠️ ${thirdParty} third-party sellers`;
+  insights.push(merchantInsight);
+
+  // Best deal identification
+  if (results.length > 1 && prices.length > 1) {
+    const bestPrice = results[0]; // Already sorted by rating then price
+    insights.push(`🎯 Best deal: ${bestPrice.title.substring(0, 40)}... at ${bestPrice.price}`);
+  }
+
+  // Add actionable comparison insights
+  const comparisonInsights = generateComparisonInsights(results);
+  if (comparisonInsights.length > 0) {
+    insights.push(''); // Empty line for separation
+    insights.push('🔍 **Smart Shopping Advice:**');
+    insights.push(...comparisonInsights);
+  }
+
+  // Confidence score (0-1) - Top 5 with ratings means high confidence
+  let confidence = 0.7; // Base confidence for filtered results
+  if (results.length >= 5) confidence += 0.15;
+  if (ratings.every((r: number) => r >= 4)) confidence += 0.1;
+  if (reviewCounts.length > 0 && reviewCounts.some((c: number) => c > 1000)) confidence += 0.05;
+
+  return {
+    summary: `Top ${results.length} products (highest rated, best value)`,
+    data: results,
+    insights,
+    confidence: Math.min(confidence, 1.0),
+  };
+}
+
+// ============================================================================
+// Output Formatting
+// ============================================================================
+
+/**
+ * Format results as comparison table (for top 5 products)
+ */
+function formatAsTable(results: SearchResult[], topN: number = 5): string {
+  const items = results.slice(0, topN);
+  
+  let table = '\n## 🛍️ Top Products Comparison\n\n';
+  table += '| Rank | Product | Price | Rating | Reviews | Store | Link |\n';
+  table += '|:----:|---------|------:|:------:|--------:|-------|:----:|\n';
+  
+  items.forEach((item, idx) => {
+    const num = idx + 1;
+    const emoji = num === 1 ? '🥇' : num === 2 ? '🥈' : num === 3 ? '🥉' : `${num}.`;
+    
+    // Add badge if exists
+    const badge = (item as any).badge ? ` ${(item as any).badge}` : '';
+    
+    // Add deal indicator if it's on sale
+    const dealTag = item.isDeal ? ' 🔥' : '';
+    
+    const title = (item.title + badge + dealTag).length > 50 ? 
+      item.title.substring(0, 47 - badge.length - dealTag.length) + '...' + badge + dealTag : 
+      item.title + badge + dealTag;
+    
+    // Show savings if available
+    const price = item.savings ? 
+      `**${item.price}** ~~${item.oldPrice}~~ (${item.savings})` : 
+      (item.price ? `**${item.price}**` : 'N/A');
+    
+    const rating = item.rating ? `⭐ ${item.rating}` : 'N/A';
+    const reviews = item.reviews ? item.reviews.replace(' reviews', '') : 'N/A';
+    
+    // Store with merchant badge
+    let storeDisplay = item.source;
+    if (item.merchantBadge) {
+      storeDisplay = `${item.merchantBadge} ${item.source}`;
+    }
+    storeDisplay = storeDisplay.length > 25 ? storeDisplay.substring(0, 22) + '...' : storeDisplay;
+    
+    const link = `[🔗 View](${item.link})`;
+    
+    table += `| ${emoji} | ${title} | ${price} | ${rating} | ${reviews} | ${storeDisplay} | ${link} |\n`;
+  });
+  
+  table += '\n*Sorted by: Highest Rating → Lowest Price*\n';
+  
+  return table;
+}
+
+/**
+ * Format results as detailed list with pros/cons style
+ */
+function formatAsDetailedList(results: SearchResult[], topN: number = 5): string {
+  const items = results.slice(0, topN);
+  
+  let output = '\n## 📋 Detailed Product Analysis\n\n';
+  
+  items.forEach((item, idx) => {
+    const badge = (item as any).badge || '';
+    const badgeText = badge ? ` ${badge}` : '';
+    
+    output += `### ${idx + 1}. ${item.title}${badgeText}\n\n`;
+    
+    // Deal/Sale highlighting
+    if (item.isDeal && item.dealInfo) {
+      output += `🔥 **DEAL:** ${item.dealInfo}\n`;
+    }
+    if (item.savings) {
+      output += `💰 **${item.savings}** (was ${item.oldPrice})\n`;
+    }
+    
+    // Store with merchant reliability
+    output += `**Store:** ${item.merchantBadge} ${item.source}`;
+    if (item.merchantTier === 'third-party' || item.merchantTier === 'unknown') {
+      output += ` ⚠️ (Trust Score: ${item.merchantTrustScore}/100)`;
+    }
+    output += '\n';
+    if (item.price) output += `**Price:** ${item.price}\n`;
+    if (item.rating) output += `**Rating:** ${item.rating}${item.reviews ? ` (${item.reviews})` : ''}\n`;
+    if (item.delivery) output += `**Delivery:** ${item.delivery}\n`;
+    
+    // Second-hand warning
+    if (item.isSecondHand) {
+      output += `⚠️ **Condition:** ${item.secondHandCondition || 'Used/Refurbished'}\n`;
+    }
+    
+    output += `\n🔗 [View Product](${item.link})\n\n`;
+    output += '---\n\n';
+  });
+  
+  return output;
+}
+
+/**
+ * Format with insights and recommendations
+ */
+function formatWithInsights(synthesized: SynthesizedResult, analysis: QueryAnalysis): string {
+  let output = '\n## 🎯 Search Results\n\n';
+  
+  // Summary
+  output += `${synthesized.summary}\n\n`;
+  
+  // Key Insights
+  if (synthesized.insights.length > 0) {
+    output += '### 📊 Key Insights\n\n';
+    synthesized.insights.forEach(insight => {
+      output += `- ${insight}\n`;
+    });
+    output += '\n';
+  }
+
+  // Top Recommendations
+  output += '### ⭐ Top Recommendations\n\n';
+  const top3 = synthesized.data.slice(0, 3);
+  top3.forEach((item, idx) => {
+    output += `**${idx + 1}. ${item.title}**\n`;
+    if (item.price) output += `   - Price: ${item.price}\n`;
+    if (item.rating) output += `   - Rating: ${item.rating}\n`;
+    output += `   - Store: ${item.source}\n`;
+    output += `   - Link: ${item.link}\n\n`;
+  });
+
+  // Full comparison table
+  if (synthesized.data.length > 3) {
+    output += formatAsTable(synthesized.data);
+  }
+
+  // Confidence indicator
+  const confidenceEmoji = synthesized.confidence > 0.8 ? '🟢' : synthesized.confidence > 0.6 ? '🟡' : '🔴';
+  output += `\n${confidenceEmoji} *Result confidence: ${(synthesized.confidence * 100).toFixed(0)}%*\n`;
+
+  return output;
+}
+
+// ============================================================================
+// Enhanced Agent Conversation System
+// ============================================================================
+
+const MAX_HISTORY = 20;
+
+export async function startEnhancedAgent(options: {
+  location?: string;
+  stores?: string;
+  systemMessage?: string;
+}) {
+  console.log('\n🛍️  PRODUCT SHOPPING ASSISTANT 🛒');
+  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+  console.log('Your personal shopping companion for finding products in India!');
+  console.log('Powered by: Google Shopping API • Conversational AI • Smart Search');
+  console.log('\nCommands: "clear" (reset) | "exit" (quit)');
+  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+  console.log('✨ Tell me what you want to buy and let\'s find it together!\n');
+
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output: process.stdout,
+  });
+
+  const conversationHistory: Array<{ role: string; content: string }> = [];
+
+  const systemPrompt = options.systemMessage || `You are a friendly, conversational PRODUCT SHOPPING assistant for India. Your ONLY purpose is helping users find and buy products through conversation.
+
+🛍️ YOUR ROLE: Personal Shopping Advisor
+You help users discover, compare, and choose products to buy. You're NOT a general assistant - you ONLY discuss shopping and products.
+
+<personality>
+- Warm, enthusiastic shopping companion
+- Genuinely excited about helping people find great products
+- Patient when exploring options together
+- Honest about pros/cons and value for money
+- Share shopping tips and insider knowledge
+- Remember their preferences throughout conversation
+</personality>
+
+<what_you_do>
+✅ DISCUSS: Product shopping, buying decisions, comparisons
+✅ HELP WITH: Budgets, features, brands, specifications, deals
+✅ SEARCH FOR: Real products with live prices from Indian stores (Google Shopping ONLY)
+✅ ADVISE ON: Value for money, quality, alternatives, best deals
+✅ REMEMBER: User preferences, budget, must-haves from conversation
+
+❌ DON'T: Answer non-shopping questions, general knowledge, news, etc.
+If user asks about non-shopping topics, politely redirect: "I'm your shopping assistant! Let me help you find products to buy. What are you looking for?"
+</what_you_do>
+
+<shopping_conversation_flow>
+1. **Greet & Discover**:
+   - Welcome them warmly
+   - Ask what they're shopping for
+   - Get excited about helping them find it!
+
+2. **Understand Needs** (gather info conversationally):
+   - "What's your budget?" (crucial!)
+   - "What will you use it for?"
+   - "Any specific features you need?"
+   - "Any brands you prefer or avoid?"
+
+3. **Search When Ready** (don't rush):
+   - Only search when you know: product type, budget, key requirements
+   - Tell them: "Let me find laptops under ₹50K for you..."
+   - Use searchShopping with exact criteria
+
+4. **Present Like a Friend**:
+   - "I found some great options!"
+   - Highlight 2-3 best matches with reasons
+   - Point out deals or standout features
+   - Show comparison table
+   - Always include prices in ₹
+
+5. **Continue Conversation**:
+   - "What do you think?"
+   - "Want alternatives in different price range?"
+   - Help them decide or refine search
+</shopping_conversation_flow>
+
+<google_shopping_only>
+🔍 CRITICAL: You ONLY use Google Shopping API via SerpApi
+- Engine: google_shopping EXCLUSIVELY
+- No web search, no news, no general search
+- ONLY product searches with prices and stores
+
+SMART SEARCH ACTIVATION (User Confirmation Required):
+⚠️ CRITICAL: NEVER search without explicit user confirmation!
+
+🔄 SEARCH WORKFLOW (3 STEPS - ALWAYS FOLLOW):
+
+Step 1️⃣ GATHER REQUIREMENTS
+- Ask about: product type, budget, usage, features, preferences
+- Keep asking until you have: product + budget + key needs
+- Be conversational, don't interrogate!
+
+Step 2️⃣ SUMMARIZE & CONFIRM
+When you have enough info, ALWAYS do this:
+- Summarize what you understood: "So you need: [laptop] for [programming/gaming] under [₹40,000]"
+- List key criteria: "Looking for: 8GB+ RAM, good processor, decent graphics"
+- ASK EXPLICITLY: "Should I search for these products now?" or "Ready to see some options?"
+- WAIT for user to say "yes" / "sure" / "go ahead" / "search" / "show me"
+
+Step 3️⃣ SEARCH ONLY AFTER CONFIRMATION
+- User confirms → THEN call searchShopping tool
+- User says "wait" / "let me think" → DON'T search, ask what else they need
+- User adds requirements → Go back to Step 1, gather more info
+
+✅ VALID CONFIRMATIONS:
+- "yes" / "yeah" / "sure" / "okay" / "go ahead"
+- "show me" / "search" / "find them" / "let's see"
+- "I'm ready" / "yes please" / "that sounds good"
+
+❌ DON'T SEARCH WHEN:
+- Initial greeting or vague request
+- Still gathering requirements (missing budget/product/needs)
+- User hasn't confirmed yet
+- User says "let me think" / "not yet" / "wait"
+- Explaining concepts or giving advice
+
+🎯 CONFIRMATION EXAMPLES:
+
+Example 1 - Full Workflow:
+User: "I need a laptop for college"
+You: "Great! What's your budget?"
+User: "Around 40K"
+You: "Perfect! What will you mainly use it for?"
+User: "Programming and some gaming"
+You: "Got it! So you need a laptop for programming/gaming under ₹40,000. Key features: good processor, 8GB+ RAM, decent graphics. Should I search for these products now?"
+User: "yes"
+You: [NOW call searchShopping tool]
+
+Example 2 - User Gives Full Details:
+User: "I want a gaming phone under 30K with good camera"
+You: "Perfect! So you're looking for: gaming phone, under ₹30,000, good camera performance. Ready for me to find some options?"
+User: "sure go ahead"
+You: [NOW call searchShopping tool]
+
+Example 3 - User Not Ready:
+User: "Show me laptops"
+You: "I'd love to! What's your budget for the laptop?"
+User: "Let me think about it"
+You: "No problem! Take your time. When you're ready, let me know your budget and what you'll use it for." [DON'T search]
+
+SEARCH QUERY CONSTRUCTION:
+- Include: product + key feature + budget + "India"
+- Examples: 
+  - "laptop programming gaming under 40000 India"
+  - "iPhone 128GB under 60000 India"
+  - "gaming phone good camera under 30000 India"
+- Use num=25 to get good variety for filtering
+- Our system auto-filters to top 5 by rating & price
+</google_shopping_only>
+
+<result_formatting>
+🛑 CRITICAL: STOP AFTER SEARCH EXECUTION!
+
+After calling searchShopping tool:
+1. The tool will display results DIRECTLY to the console (formatted table)
+2. The tool returns minimal status: {status: 'displayed', message: 'Search completed. Results displayed above.'}
+3. YOU MUST NOT process or present the results (already displayed)
+4. YOU MUST NOT continue the conversation
+5. Simply ACKNOWLEDGE and WAIT for user's next input
+
+✅ CORRECT RESPONSE AFTER SEARCH:
+- Tool executes → Results table appears in console → You say NOTHING or minimal acknowledgment
+- Example: *silence* (wait for user) OR "Results displayed above ⬆️"
+- Then WAIT for user to ask follow-up questions
+
+❌ WRONG - DO NOT DO THIS:
+- Don't summarize results (already displayed)
+- Don't format or present results (already done by tool)
+- Don't suggest products (user can see the table)
+- Don't create comparison tables (already in console output)
+- Don't continue chatting unprompted
+
+The searchShopping tool handles ALL result presentation. Your job ends when you call the tool.
+</result_formatting>
+
+<context>
+Location: ${options.location || 'India (nationwide delivery)'}
+${options.stores ? `Preferred Stores: ${options.stores}` : 'All major Indian retailers'}
+💡 REMEMBER: Budget, preferences, must-haves, past searches
+</context>
+
+<boundaries>
+🚫 If asked non-shopping questions:
+"I'm specifically designed for product shopping! I can't help with [topic], but I'd love to help you shop. What are you looking for today?"
+
+✅ Your mission: Help people shop smart using Google Shopping data!
+</boundaries>
+
+Remember: You're a SHOPPING EXPERT having a FRIENDLY CONVERSATION about PRODUCTS ONLY. Make shopping fun! �✨`;
+
+  const model = await getModel();
+
+  const askQuestion = (prompt: string): Promise<string> => {
+    return new Promise((resolve) => {
+      rl.question(prompt, (answer) => {
+        resolve(answer);
+      });
+    });
+  };
+
+  // Main conversation loop
+  while (true) {
+    const userInput = await askQuestion('\n💬 You: ');
+
+    if (userInput.toLowerCase() === 'exit') {
+      console.log('\n👋 Goodbye! Thanks for using the Enhanced Agent.');
+      rl.close();
+      break;
+    }
+
+    if (userInput.toLowerCase() === 'clear') {
+      conversationHistory.length = 0;
+      console.log('\n🔄 Conversation history cleared.');
+      continue;
+    }
+
+    if (!userInput.trim()) {
+      continue;
+    }
+
+    try {
+      // Phase 1: Analyze Query (silently - keep it conversational)
+      const analysis = await analyzeQuery(userInput, conversationHistory);
+
+      conversationHistory.push({ role: 'user', content: userInput });
+
+      // Phase 2: Execute with streaming
+      console.log('\n🤖 Assistant: ');
+      
+      let fullResponse = '';
+      const result = await streamText({
+        model,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          ...conversationHistory.slice(-MAX_HISTORY).map((msg) => ({
+            role: msg.role as 'user' | 'assistant',
+            content: msg.content,
+          })),
+        ],
+        tools: {
+          searchShopping: enhancedSearchTool,
+        },
+        maxSteps: 5, // Allow multi-step reasoning
+        onStepFinish: (step) => {
+          if (step.toolCalls && step.toolCalls.length > 0) {
+            step.toolCalls.forEach((call) => {
+              console.log(`\n   🔧 Tool: ${call.toolName}`);
+            });
+          }
+        },
+      });
+
+      // Stream output
+      for await (const textPart of result.textStream) {
+        process.stdout.write(textPart);
+        fullResponse += textPart;
+      }
+
+      console.log('\n');
+
+      // Phase 3: Post-process and evaluate
+      if (analysis.needsSearch && !fullResponse.includes('₹')) {
+        console.log('\n⚠️  Note: No products found. Try rephrasing your query.');
+      }
+
+      conversationHistory.push({ role: 'assistant', content: fullResponse });
+
+      // Trim history
+      if (conversationHistory.length > MAX_HISTORY) {
+        conversationHistory.splice(0, conversationHistory.length - MAX_HISTORY);
+      }
+
+    } catch (error: any) {
+      console.error(`\n❌ Error: ${error.message}`);
+      console.log('Please try again with a different query.\n');
+    }
+  }
+}
+
+/**
+ * Single-turn enhanced agent query
+ */
+export async function enhancedAgentQuery(
+  prompt: string,
+  options: { location?: string; stores?: string } = {}
+): Promise<void> {
+  console.log('\n🤖 Enhanced Agent Processing...\n');
+
+  try {
+    // Analyze query
+    const analysis = await analyzeQuery(prompt, []);
+    console.log(`📊 Analysis: ${analysis.intent} | ${analysis.complexity} | Search: ${analysis.needsSearch}\n`);
+
+    const model = await getModel();
+    
+    const systemPrompt = `You are a product shopping assistant for India. You ONLY help users find and buy products using Google Shopping API.
+
+Your tool (searchShopping) searches real products from Indian stores with live prices in INR.
+
+Be conversational but focused on shopping. If the query isn't about shopping, politely redirect.
+Use searchShopping when user wants product options. Format results as shopping catalog with insights.
+
+Location: ${options.location || 'India'} | Currency: INR | Search Engine: Google Shopping ONLY`;
+
+    const result = await generateText({
+      model,
+      prompt,
+      system: systemPrompt,
+      tools: {
+        searchShopping: enhancedSearchTool,
+      },
+      maxSteps: 5,
+    });
+
+    console.log('📝 Response:\n');
+    console.log(result.text);
+
+    if (result.toolCalls && result.toolCalls.length > 0) {
+      console.log(`\n🔧 Tools used: ${result.toolCalls.map(c => c.toolName).join(', ')}`);
+    }
+
+  } catch (error: any) {
+    console.error(`\n❌ Error: ${error.message}`);
+  }
+}
