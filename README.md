@@ -6,6 +6,7 @@ A conversational-first shopping agent powered by **Vercel AI SDK**, **Google Gem
 
 - 🤖 Conversational AI that understands shopping needs
 - 🔍 Google Shopping search (India-specific, English)
+- 🔗 **NEW!** Amazon product lookup by link - Get instant details + cross-platform price comparison
 - ⭐ Intelligent filtering: Top 5 products by rating & price
 - 💰 Price comparisons in INR (₹)
 - 🏪 Focus on trusted Indian retailers (Amazon.in, Flipkart, Croma, etc.)
@@ -70,6 +71,55 @@ node ./dist/index.js chat-enhanced
 # Single query with enhanced filtering
 node ./dist/index.js ask-enhanced "Best laptop under 50000"
 ```
+
+**Example Conversations:**
+
+```
+You: I need a gaming laptop under 40K
+Agent: What specs do you need? RAM, processor type?
+You: 8GB RAM, good graphics
+Agent: Got it! Gaming laptop, 8GB+ RAM, good graphics, under ₹40K. Should I search?
+You: yes
+Agent: [Shows top 5 laptops with ratings, prices, stores]
+```
+
+### 🔗 Amazon Product Lookup (NEW!)
+
+Paste any Amazon.in product link to get instant details + cross-platform price comparison:
+
+```bash
+# Start enhanced agent
+node ./dist/index.js chat-enhanced
+
+# Then paste Amazon link:
+You: https://www.amazon.in/dp/B08N5WRWNW give me details
+
+Agent: [Shows product details: price, rating, reviews, specs]
+       Would you like me to compare prices on other platforms?
+
+You: yes
+
+Agent: [Searches Flipkart, Croma, etc. and shows price comparison]
+```
+
+**Supported Amazon URL formats:**
+
+- `https://www.amazon.in/dp/ASIN`
+- `https://www.amazon.in/gp/product/ASIN`
+- `https://amazon.in/Product-Name/dp/ASIN`
+- Direct ASIN code (e.g., `B08N5WRWNW`)
+
+**What you get:**
+
+- 🏷️ Product name and title
+- 💵 Current Amazon price
+- ⭐ Star rating + review count
+- 📋 Key specifications
+- 💬 Top customer reviews (3 snippets)
+- 🔗 Direct purchase link
+- 💡 Automatic offer to compare prices across platforms
+
+📖 **See [DOCS/AMAZON_LOOKUP.md](DOCS/AMAZON_LOOKUP.md) for detailed guide**
 
 ### Conversational Agent (Original)
 

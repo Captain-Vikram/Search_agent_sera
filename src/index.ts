@@ -61,60 +61,6 @@ program
   });
 
 program
-  .command('agent')
-  .description('Run an autonomous agent with function-calling that can use shopping search tools')
-  .argument('<prompt>', 'Prompt to send to the agent')
-  .option('-m, --model <model>', 'Model to use (default: gemini-1.5-flash)')
-  .option('--interactive', 'Prompt for user preferences before starting')
-  .option('--location <location>', 'Location for search (e.g. Mumbai, India)')
-  .option('--stores <stores>', 'Preferred stores comma-separated (e.g. Amazon,Flipkart)')
-  .option('--json', 'Output raw JSON trace')
-  .option('--max-iterations <max>', 'Max agent iterations (default: 5)', '5')
-  .action(async (prompt: string, opts: { model?: string; interactive?: boolean; location?: string; stores?: string; json?: boolean; maxIterations?: string }) => {
-    const { agentAsk } = await import('./agent.js');
-    const result = await agentAsk(prompt, {
-      model: opts.model,
-      interactive: opts.interactive,
-      location: opts.location,
-      preferredStores: opts.stores,
-      maxIterations: opts.maxIterations ? parseInt(opts.maxIterations) : 5
-    });
-
-    if (opts.json) {
-      console.log(JSON.stringify(result, null, 2));
-    } else {
-      console.log('=== Agent Trace ===');
-      result.trace.forEach(line => console.log(line));
-      console.log('\n=== Tool Calls ===');
-      if (result.toolCalls.length === 0) {
-        console.log('(none)');
-      } else {
-        result.toolCalls.forEach((tc, i) => {
-          console.log(`${i + 1}. ${tc.tool}(${JSON.stringify(tc.args)})`);
-          console.log(`   Result: ${Array.isArray(tc.result) ? `${tc.result.length} items` : typeof tc.result}`);
-        });
-      }
-      console.log('\n=== Final Answer ===');
-      console.log(result.answer);
-    }
-  });
-
-program
-  .command('chat-agent')
-  .description('Start a conversational agent session with context and tool access')
-  .option('-m, --model <model>', 'Model to use (default: gemini-1.5-flash)')
-  .option('--location <location>', 'Default location for searches (e.g. Mumbai, India)')
-  .option('--stores <stores>', 'Preferred stores comma-separated (e.g. Amazon,Flipkart)')
-  .action(async (opts: { model?: string; location?: string; stores?: string }) => {
-    const { startAgentConversation } = await import('./agent.js');
-    await startAgentConversation({
-      model: opts.model,
-      location: opts.location,
-      preferredStores: opts.stores
-    });
-  });
-
-program
   .command('chat-enhanced')
   .description('🌟 Start an ENHANCED conversational-first agent with intelligent tool usage')
   .option('-m, --model <model>', 'Model to use (default: gemini-1.5-flash)')

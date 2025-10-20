@@ -137,6 +137,70 @@ export async function searchShopping(
   return data;
 }
 
+// Amazon Product Search - Search Amazon using product name from URL or direct query
+export async function searchAmazonProduct(asinOrUrl: string) {
+  const key = process.env.SERPAPI_KEY;
+  if (!key) throw new Error('SERPAPI_KEY is required in env to use Amazon product search');
+  
+  // Extract product name from URL if it's an Amazon URL
+  let searchQuery = asinOrUrl;
+  
+  // If it's an Amazon URL, extract the product name from the slug
+  if (asinOrUrl.includes('amazon.in') || asinOrUrl.includes('amazon.com')) {
+    // Example: https://www.amazon.in/Arctic-Fox-Transparent-Bluetooth-Rechargeable/dp/B0CP9NMKCR
+    // Extract: Arctic-Fox-Transparent-Bluetooth-Rechargeable
+    const urlMatch = asinOrUrl.match(/amazon\.[a-z.]+\/([^/]+)\/dp\//i);
+    if (urlMatch && urlMatch[1]) {
+      // Convert URL slug to search query: "Arctic Fox Transparent Bluetooth"
+      searchQuery = urlMatch[1]
+        .replace(/-/g, ' ')           // Replace dashes with spaces
+        .replace(/%20/g, ' ')         // Replace URL encoding
+        .replace(/\+/g, ' ')          // Replace plus signs
+        .trim();
+      
+      console.log(`   📋 Extracted product name from URL: "${searchQuery}"`);
+    } else {
+      // Fallback: try to extract from other URL patterns
+      const fallbackMatch = asinOrUrl.match(/amazon\.[a-z.]+\/(.+?)(?:\/dp\/|\/gp\/|$)/i);
+      if (fallbackMatch && fallbackMatch[1]) {
+        searchQuery = fallbackMatch[1]
+          .replace(/-/g, ' ')
+          .replace(/%20/g, ' ')
+          .replace(/\+/g, ' ')
+          .trim();
+        console.log(`   📋 Extracted (fallback) product name: "${searchQuery}"`);
+      }
+    }
+  }
+  
+  console.log(`   🔍 Searching Amazon.in for: "${searchQuery}"`);
+  
+  const url = new URL('https://serpapi.com/search.json');
+  url.searchParams.set('engine', 'amazon');           // Use 'amazon' engine for search
+  url.searchParams.set('k', searchQuery);             // 'k' parameter for query
+  url.searchParams.set('amazon_domain', 'amazon.in');
+  url.searchParams.set('language', 'en_IN');          // English language, India region
+  url.searchParams.set('api_key', key);
+
+  console.log(`   🔗 API URL: ${url.toString().replace(key, 'HIDDEN')}`);
+
+  const res = await fetch(url.toString());
+  if (!res.ok) {
+    const errorText = await res.text();
+    console.error(`   ❌ API Error Response: ${errorText}`);
+    throw new Error(`Amazon search failed: ${res.status} ${res.statusText}`);
+  }
+  
+  const data = await res.json();
+  
+  // Check if API returned error
+  if (data.error) {
+    throw new Error(`SerpApi error: ${data.error}`);
+  }
+  
+  return data;
+}
+
 // Basic tool-enabled question answering: if the prompt looks like a product search, call SerpApi
 export async function askWithTools(prompt: string, opts?: ChatOpts & { interactive?: boolean }) {
   // If interactive, ask the user for clarifying requirements before searching

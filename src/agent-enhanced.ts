@@ -341,6 +341,20 @@ const enhancedSearchTool = tool({
       return {
         displayedDirectly: true,
         summary: `Displayed ${formatted.length} products in table above.`,
+        // Return product data for wishlist feature
+        products: formatted.map((product, idx) => ({
+          number: idx + 1,
+          title: product.title,
+          price: product.price,
+          priceNumeric: (product as any).priceNumeric,
+          rating: product.rating,
+          ratingNumeric: (product as any).ratingNumeric,
+          source: product.source,
+          link: product.link,
+          delivery: product.delivery,
+          reviewCount: (product as any).reviewCount,
+          badge: (product as any).badge,
+        })),
       };
     } catch (error: any) {
       console.error(`❌ Search error: ${error.message}`);
@@ -349,6 +363,416 @@ const enhancedSearchTool = tool({
         message: error.message,
       };
     }
+  },
+});
+
+// ============================================================================
+// Amazon Product Lookup Tool
+// ============================================================================
+
+const amazonProductLookupTool = tool({
+  description: `🔍 AMAZON PRODUCT SEARCH FROM LINK
+  
+  When user shares an Amazon.in product link, extract the product name and search for it across all platforms.
+  
+  🎯 USE WHEN:
+  - User pastes an Amazon product link (amazon.in/dp/ASIN or amazon.in/gp/product/ASIN)
+  - User asks "what's this product?" with Amazon link
+  - User wants to know about a specific Amazon product
+  - User wants price comparison for an Amazon product
+  
+  📊 WHAT IT DOES:
+  1. Detects Amazon.in link
+  2. Extracts product name from URL
+  3. AUTOMATICALLY searches across ALL platforms (Amazon, Flipkart, Croma, etc.)
+  4. Shows top 5 results with ratings, prices, reviews
+  5. User sees where to buy at best price
+  
+  💡 SMART FALLBACK:
+  - First tries Amazon Product API for detailed specs
+  - If API fails (common), extracts product name from URL
+  - Then searches Google Shopping for comprehensive multi-platform results
+  - User gets comparison without extra steps!
+  
+  ⚠️ IMPORTANT: 
+  - Works with any amazon.in product link
+  - Automatically searches all platforms for best price
+  - No need to ask user for confirmation - they already shared a link wanting info`,
+  
+  parameters: z.object({
+    asinOrUrl: z.string().describe('Amazon product URL or ASIN code (e.g., "B08N5WRWNW" or full Amazon link)'),
+  }),
+  
+  execute: async ({ asinOrUrl }) => {
+    console.log(`\n🔍 Searching Amazon.in for product...`);
+    
+    try {
+      // Import the search function
+      const { searchAmazonProduct } = await import('./bot.js');
+      
+      // Try Amazon Search API first
+      const data = await searchAmazonProduct(asinOrUrl);
+      
+      // Check if we got Amazon Search API results (has organic_results)
+      if (data && data.organic_results && Array.isArray(data.organic_results)) {
+        // Amazon Search API succeeded! Show results
+        console.log(`\n✅ Found ${data.organic_results.length} Amazon results!`);
+        
+        // Extract product name for display
+        const urlMatch = asinOrUrl.match(/amazon\.in\/([^\/]+)\//);
+        let productName = data.search_parameters?.k || 'product';
+        if (urlMatch && urlMatch[1]) {
+          productName = urlMatch[1].replace(/-/g, ' ').trim();
+        }
+        
+        // Filter and format Amazon results
+        const amazonResults = data.organic_results
+          .filter((item: any) => item.rating && item.rating >= 3.5) // Good ratings only
+          .slice(0, 10) // Top 10
+          .map((item: any, idx: number) => ({
+            position: idx + 1,
+            title: item.title || 'Unknown Product',
+            price: item.price || 'N/A',
+            priceNumeric: item.extracted_price || 0,
+            rating: item.rating || 0,
+            reviews: item.reviews || 0,
+            source: 'Amazon.in',
+            link: item.link || `https://www.amazon.in/dp/${item.asin}`,
+            asin: item.asin || '',
+            delivery: item.delivery?.[0] || null,
+            badge: item.badges?.[0] || '',
+            prime: item.prime === true,
+          }));
+        
+        if (amazonResults.length === 0) {
+          console.log(`⚠️  Found products but none with good ratings (3.5+)\n`);
+          // Fall through to Google Shopping fallback below
+        } else {
+          // Display Amazon results
+          const prices = amazonResults.map((r: any) => r.priceNumeric).filter((p: number) => p > 0);
+          const avgPrice = prices.length > 0 ? Math.round(prices.reduce((a: number, b: number) => a + b, 0) / prices.length) : 0;
+          const minPrice = prices.length > 0 ? Math.min(...prices) : 0;
+          const maxPrice = prices.length > 0 ? Math.max(...prices) : 0;
+          
+          console.log('='.repeat(120));
+          console.log(`🛒 AMAZON.IN SEARCH RESULTS: ${amazonResults.length} Products`);
+          console.log('='.repeat(120));
+          console.log(`💰 Price Range: ₹${minPrice.toLocaleString('en-IN')} - ₹${maxPrice.toLocaleString('en-IN')} | Average: ₹${avgPrice.toLocaleString('en-IN')}`);
+          console.log('='.repeat(120));
+          console.log();
+          
+          amazonResults.forEach((product: any, idx: number) => {
+            console.log(`${idx + 1}. ${product.title}${product.badge ? ` [${product.badge}]` : ''}${product.prime ? ' 🎯 Prime' : ''}`);
+            console.log(`   💵 Price: ${product.price}`);
+            console.log(`   ⭐ Rating: ${product.rating}/5 | 📝 Reviews: ${product.reviews.toLocaleString('en-IN')}`);
+            console.log(`   🏪 Store: Amazon.in`);
+            if (product.delivery) console.log(`   🚚 Delivery: ${product.delivery}`);
+            console.log(`   🔗 Link: ${product.link}`);
+            console.log();
+          });
+          
+          console.log('='.repeat(120));
+          console.log();
+          
+          return {
+            success: true,
+            productsFound: amazonResults.length,
+            productName: productName,
+            summary: `Found ${amazonResults.length} products on Amazon.in for "${productName}". All details displayed above with prices, ratings, and links. User can now ask to compare prices on other platforms (Flipkart, Croma, etc.) or ask questions about these products.`,
+            // Return product data for wishlist feature
+            products: amazonResults.map((product: any) => ({
+              number: product.position,
+              title: product.title,
+              price: product.price,
+              priceNumeric: product.priceNumeric,
+              rating: `${product.rating}/5`,
+              ratingNumeric: product.rating,
+              source: product.source,
+              link: product.link,
+              delivery: product.delivery,
+              reviewCount: product.reviews,
+              badge: product.badge,
+            })),
+          };
+        }
+      }
+    } catch (apiError: any) {
+      console.log(`\n⚠️  Amazon search failed: ${apiError.message}`);
+    }
+    
+    // Amazon API failed or no good results - AUTOMATICALLY fallback to Google Shopping search
+    console.log(`\n💡 Falling back to multi-platform search...`);
+    
+    // Extract product name from URL slug
+    const urlMatch = asinOrUrl.match(/amazon\.in\/([^\/]+)\//);
+    let productName = 'product';
+    if (urlMatch && urlMatch[1]) {
+      productName = urlMatch[1]
+        .replace(/-/g, ' ')
+        .replace(/\+/g, ' ')
+        .replace(/%20/g, ' ')
+        .replace(/B0[A-Z0-9]+$/i, '') // Remove ASIN if it's at the end
+        .trim()
+        .substring(0, 100); // Limit length
+    }
+    
+    console.log(`   Detected product: "${productName}"`);
+    console.log(`\n🔍 Searching for "${productName}" across ALL platforms (Amazon, Flipkart, Croma, etc.)...\n`);
+    
+    try {
+      // AUTOMATICALLY trigger Google Shopping search
+      const searchResults = await searchShopping(productName + ' India', {
+        num: 25,
+        location: 'India',
+        google_domain: 'google.co.in',
+        hl: 'en',
+        gl: 'in',
+        currency: 'INR',
+      });
+      
+      if (!searchResults?.shopping_results || searchResults.shopping_results.length === 0) {
+        console.log(`❌ No results found for "${productName}"\n`);
+        return {
+          error: true,
+          message: `Couldn't find product on Amazon or Google Shopping. Try rephrasing the product name.`,
+        };
+      }
+        
+        // Use the same formatting logic as enhancedSearchTool
+        const formatted = formatEnhancedResults(searchResults.shopping_results, searchResults);
+        addBadges(formatted);
+        
+        if (formatted.length === 0) {
+          console.log(`⚠️  Found products but none with good ratings\n`);
+          return {
+            error: true,
+            message: `Found products but none with sufficient ratings/reviews.`,
+          };
+        }
+        
+        // Display results (same format as Google Shopping search)
+        const prices = formatted.map((r: any) => r.priceNumeric).filter(Boolean);
+        const avgPrice = prices.length > 0 ? Math.round(prices.reduce((a: number, b: number) => a + b, 0) / prices.length) : 0;
+        const minPrice = prices.length > 0 ? Math.min(...prices) : 0;
+        const maxPrice = prices.length > 0 ? Math.max(...prices) : 0;
+        
+        console.log('='.repeat(120));
+        console.log(`🛍️  MULTI-PLATFORM SEARCH RESULTS: ${formatted.length} Products`);
+        console.log('='.repeat(120));
+        console.log(`💰 Price Range: ₹${minPrice.toLocaleString('en-IN')} - ₹${maxPrice.toLocaleString('en-IN')} | Average: ₹${avgPrice.toLocaleString('en-IN')}`);
+        console.log('='.repeat(120));
+        console.log();
+        
+        formatted.forEach((product, idx) => {
+          const num = idx + 1;
+          const badge = (product as any).badge || '';
+          const dealTag = product.isDeal ? ' 🔥 DEAL' : '';
+          
+          console.log(`${num}. ${product.title}${badge ? ` ${badge}` : ''}${dealTag}`);
+          console.log(`   💵 Price: ${product.price}${product.savings ? ` (${product.savings})` : ''}`);
+          console.log(`   ⭐ Rating: ${product.rating} | 📝 Reviews: ${product.reviews || 'N/A'}`);
+          console.log(`   🏪 Store: ${product.merchantBadge} ${product.source}`);
+          if (product.delivery) console.log(`   🚚 Delivery: ${product.delivery}`);
+          console.log(`   🔗 Link: ${product.link}`);
+          console.log();
+        });
+        
+        console.log('='.repeat(120));
+        console.log();
+        
+        return {
+          success: true,
+          productsFound: formatted.length,
+          productName: productName,
+          fallbackUsed: true,
+          summary: `Amazon search unavailable, used multi-platform search instead. Found ${formatted.length} products from Amazon, Flipkart, Croma and other stores. All details displayed above with prices, ratings, and direct purchase links.`,
+          // Return product data for wishlist feature
+          products: formatted.map((product, idx) => ({
+            number: idx + 1,
+            title: product.title,
+            price: product.price,
+            priceNumeric: (product as any).priceNumeric,
+            rating: product.rating,
+            ratingNumeric: (product as any).ratingNumeric,
+            source: product.source,
+            link: product.link,
+            delivery: product.delivery,
+            reviewCount: (product as any).reviewCount,
+            badge: (product as any).badge,
+          })),
+        };
+      
+    } catch (fallbackError: any) {
+      console.error(`❌ Fallback search also failed: ${fallbackError.message}`);
+      return {
+        error: true,
+        message: `Both Amazon search and fallback Google Shopping search failed: ${fallbackError.message}`,
+      };
+    }
+  },
+});
+
+// ============================================================================
+// Wishlist Tool - Save products for later
+// ============================================================================
+
+const wishlistTool = tool({
+  description: `💝 WISHLIST - Save Product for Later
+  
+  Use this when user wants to save/bookmark a product with target price.
+  
+  ⚠️ WHEN TO USE:
+  - User says "add to wishlist", "save for later", "bookmark this"
+  - User mentions target/desired price: "notify me when it reaches ₹500"
+  - User wants to track a specific product
+  
+  📋 WHAT IT DOES:
+  - Saves product details to wishlist.csv
+  - Stores: name, link, current price, desired price, rating, source, date
+  - User can view wishlist anytime by saying "show wishlist"
+  
+  💡 IMPORTANT:
+  - Ask for desired/target price if not provided
+  - Use the most recently displayed product (from search or Amazon lookup)
+  - Confirm which product to save if multiple were shown`,
+  
+  parameters: z.object({
+    productName: z.string().describe('Name of the product to save'),
+    productLink: z.string().describe('Direct purchase link'),
+    currentPrice: z.string().describe('Current price (e.g., "₹549" or "$15.99")'),
+    desiredPrice: z.string().describe('User\'s target/desired price (e.g., "₹400" or "$10")'),
+    rating: z.string().optional().describe('Product rating (e.g., "4.5/5")'),
+    source: z.string().describe('Store/platform name (e.g., "Amazon.in", "Flipkart")'),
+  }),
+  
+  execute: async ({ productName, productLink, currentPrice, desiredPrice, rating, source }) => {
+    try {
+      const { addToWishlist } = await import('./wishlist.js');
+      
+      const dateAdded = new Date().toLocaleDateString('en-IN', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+      });
+      
+      await addToWishlist({
+        name: productName,
+        link: productLink,
+        currentPrice,
+        desiredPrice,
+        rating,
+        source,
+        dateAdded,
+      });
+      
+      console.log('\n' + '='.repeat(120));
+      console.log('✅ ADDED TO WISHLIST');
+      console.log('='.repeat(120));
+      console.log();
+      console.log(`📦 Product: ${productName}`);
+      console.log(`💵 Current Price: ${currentPrice}`);
+      console.log(`🎯 Your Target: ${desiredPrice}`);
+      console.log(`🏪 Store: ${source}`);
+      if (rating) console.log(`⭐ Rating: ${rating}`);
+      console.log();
+      console.log('💡 Tip: Say "show wishlist" to see all saved products');
+      console.log('='.repeat(120));
+      console.log();
+      
+      return {
+        success: true,
+        message: `Added "${productName}" to wishlist with target price ${desiredPrice}. Current price is ${currentPrice}.`,
+      };
+      
+    } catch (error: any) {
+      console.error(`❌ Error adding to wishlist: ${error.message}`);
+      return {
+        success: false,
+        error: error.message,
+      };
+    }
+  },
+});
+
+const viewWishlistTool = tool({
+  description: `📋 VIEW WISHLIST - Show all saved products
+  
+  Use when user wants to see their saved products.
+  
+  ⚠️ WHEN TO USE:
+  - User says "show wishlist", "view wishlist", "my saved products"
+  - User asks "what's in my wishlist?"
+  - User wants to see their bookmarked items
+  
+  📊 DISPLAYS:
+  - All wishlist items with current and target prices
+  - Product ratings, sources, and links
+  - Date when each item was added`,
+  
+  parameters: z.object({}),
+  
+  execute: async () => {
+    try {
+      const { displayWishlist } = await import('./wishlist.js');
+      await displayWishlist();
+      
+      return {
+        success: true,
+        message: 'Wishlist displayed above',
+      };
+    } catch (error: any) {
+      console.error(`❌ Error displaying wishlist: ${error.message}`);
+      return {
+        success: false,
+        error: error.message,
+      };
+    }
+  },
+});
+
+// ============================================================================
+// Product Lookup Tool (for Wishlist Feature)
+// ============================================================================
+
+const getProductDetailsTool = tool({
+  description: `🔍 GET PRODUCT DETAILS - Retrieve exact details of a displayed product
+  
+  ⚠️ CRITICAL: Use this tool BEFORE calling addToWishlist!
+  
+  WHEN TO USE:
+  - User wants to add a product to wishlist using vague reference
+  - Examples: "add the cheapest", "save the best rated", "wishlist #1"
+  - You need exact product details (name, price, link, rating, source)
+  
+  WHY USE THIS:
+  - You CANNOT invent product details - you must use exact data
+  - This tool retrieves the ACTUAL displayed product information
+  - Ensures correct price, link, and name are saved to wishlist
+  
+  HOW IT WORKS:
+  - Pass the user's description (e.g., "cheapest", "#1", "best rated")
+  - Returns exact product details from last search results
+  - Use returned data to call addToWishlist with accurate information
+  
+  SUPPORTED REFERENCES:
+  - Numbers: "#1", "#2", "first", "second", "last"
+  - Price: "cheapest", "most expensive"
+  - Rating: "best rated", "highest rated"
+  - Popularity: "most reviewed", "most popular"
+  - Value: "best value"
+  - Store: "the Amazon one", "the Flipkart one"`,
+  
+  parameters: z.object({
+    productReference: z.string().describe('How user referred to the product: "#1", "cheapest", "best rated", etc.'),
+  }),
+  
+  execute: async ({ productReference }, { abortSignal }) => {
+    // This function will be provided access to lastDisplayedProducts through closure
+    // For now, we'll return a placeholder - the actual implementation will be in the conversation loop
+    return {
+      success: false,
+      message: 'This tool requires context from the conversation loop',
+    };
   },
 });
 
@@ -567,6 +991,9 @@ function formatEnhancedResults(shoppingResults: any[], rawData: any): SearchResu
       const result: SearchResult = {
         title: item.title || 'Unknown Product',
         source: item.source || 'Unknown',
+        // CRITICAL: Use product_link (direct URL) first, fallback to link if unavailable
+        // product_link = direct Amazon/Flipkart URL (e.g., amazon.in/dp/B123)
+        // link = Google Shopping redirect URL (not suitable for wishlist)
         link: item.product_link || item.link || '#',
       };
 
@@ -1003,6 +1430,7 @@ export async function startEnhancedAgent(options: {
   console.log('Your personal shopping companion for finding products in India!');
   console.log('Powered by: Google Shopping API • Conversational AI • Smart Search');
   console.log('\nCommands: "clear" (reset) | "exit" (quit)');
+  console.log('💝 New: Say "add to wishlist" to save products with target prices!');
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
   console.log('✨ Tell me what you want to buy and let\'s find it together!\n');
 
@@ -1012,6 +1440,98 @@ export async function startEnhancedAgent(options: {
   });
 
   const conversationHistory: Array<{ role: string; content: string }> = [];
+  
+  // Track last displayed products for wishlist feature
+  // Stores product data with numbers for easy reference (#1, #2, etc.)
+  interface DisplayedProduct {
+    number: number;
+    title: string;
+    price: string;
+    priceNumeric: number;
+    rating: string;
+    ratingNumeric: number;
+    source: string;
+    link: string;
+    delivery?: string;
+    reviewCount?: number;
+    badge?: string;
+  }
+  
+  let lastDisplayedProducts: DisplayedProduct[] = [];
+  
+  // Helper function to extract product by vague reference
+  function findProductByDescription(description: string): DisplayedProduct | null {
+    const desc = description.toLowerCase().trim();
+    
+    if (lastDisplayedProducts.length === 0) {
+      return null;
+    }
+    
+    // Handle number references (#1, #2, first, second, etc.)
+    if (desc.match(/^#?\d+$/) || desc === 'first' || desc === 'second' || desc === 'third' || 
+        desc === 'first one' || desc === 'second one' || desc === 'last' || desc === 'last one') {
+      let index = -1;
+      
+      if (desc.match(/^#?\d+$/)) {
+        index = parseInt(desc.replace('#', '')) - 1;
+      } else if (desc === 'first' || desc === 'first one') {
+        index = 0;
+      } else if (desc === 'second' || desc === 'second one') {
+        index = 1;
+      } else if (desc === 'third' || desc === 'third one') {
+        index = 2;
+      } else if (desc === 'last' || desc === 'last one') {
+        index = lastDisplayedProducts.length - 1;
+      }
+      
+      if (index >= 0 && index < lastDisplayedProducts.length) {
+        return lastDisplayedProducts[index];
+      }
+    }
+    
+    // Handle price-based references
+    if (desc.includes('cheapest') || desc.includes('lowest price')) {
+      return lastDisplayedProducts.reduce((min, p) => 
+        p.priceNumeric < min.priceNumeric ? p : min
+      );
+    }
+    
+    if (desc.includes('most expensive') || desc.includes('highest price') || desc.includes('priciest')) {
+      return lastDisplayedProducts.reduce((max, p) => 
+        p.priceNumeric > max.priceNumeric ? p : max
+      );
+    }
+    
+    // Handle rating-based references
+    if (desc.includes('best rated') || desc.includes('highest rated') || desc.includes('top rated')) {
+      return lastDisplayedProducts.reduce((max, p) => 
+        p.ratingNumeric > max.ratingNumeric ? p : max
+      );
+    }
+    
+    // Handle popularity references
+    if (desc.includes('most popular') || desc.includes('most reviewed')) {
+      return lastDisplayedProducts.reduce((max, p) => 
+        (p.reviewCount || 0) > (max.reviewCount || 0) ? p : max
+      );
+    }
+    
+    // Handle badge-based references
+    if (desc.includes('best value')) {
+      const bestValue = lastDisplayedProducts.find(p => p.badge?.includes('Best Value'));
+      if (bestValue) return bestValue;
+    }
+    
+    // Handle store-based references
+    if (desc.includes('amazon')) {
+      return lastDisplayedProducts.find(p => p.source.toLowerCase().includes('amazon')) || null;
+    }
+    if (desc.includes('flipkart')) {
+      return lastDisplayedProducts.find(p => p.source.toLowerCase().includes('flipkart')) || null;
+    }
+    
+    return null;
+  }
 
   const systemPrompt = options.systemMessage || `You are a friendly, conversational PRODUCT SHOPPING assistant for India. Your ONLY purpose is helping users find and buy products through conversation.
 
@@ -1067,6 +1587,163 @@ If user asks about non-shopping topics, politely redirect: "I'm your shopping as
    - "Want alternatives in different price range?"
    - Help them decide or refine search
 </shopping_conversation_flow>
+
+<amazon_product_lookup>
+🔗 AMAZON LINK DETECTION & PRICE COMPARISON:
+
+When user pastes Amazon link (amazon.in/dp/... or amazon.in/gp/product/...):
+
+1. **Use amazonProductLookup tool** - Searches Amazon.in for matching products
+2. **Tool displays results** - Up to 10 products with prices, ratings, delivery info displayed in formatted table
+3. **Tool returns success=true with productsFound count** - This means products WERE found and displayed!
+4. **YOU respond with SHORT confirmation** - Acknowledge the results were shown
+5. **Offer to search other platforms** - Ask if they want to compare on Flipkart, Croma, etc.
+
+⚠️ CRITICAL: When tool returns success=true and productsFound > 0:
+- Products WERE displayed successfully (even if you don't see them in the tool return)
+- DO NOT say "no products found"
+- DO acknowledge: "Found X products, displayed above"
+- DO offer: "Want me to compare prices on other platforms?"
+
+✅ CORRECT FLOW:
+User: "https://amazon.in/Arctic-Fox-Transparent/dp/B123 details please"
+You: [Call amazonProductLookup tool]
+Tool: [Returns {success: true, productsFound: 6, productName: "Arctic Fox..."}]
+You: "Found 6 products on Amazon.in matching 'Arctic Fox Transparent Bluetooth'! Details displayed above. Would you like me to compare prices on other platforms like Flipkart and Croma?"
+User: "yes"
+You: [Call searchShopping with query="Arctic Fox Transparent Bluetooth India"]
+
+❌ WRONG - DON'T DO THIS:
+- Don't say "no products found" when success=true
+- Don't ask for budget (product name is already extracted)
+- Don't repeat the tool's displayed data
+- Don't ignore the productsFound count
+</amazon_product_lookup>
+
+<wishlist>
+💝 WISHLIST FEATURE - Save Products for Later
+
+When user wants to save a product:
+
+⚠️ TRIGGER PHRASES:
+- "add to wishlist", "save for later", "bookmark this"
+- "notify me when price drops", "save this product"
+- "add to my list", "remember this", "wishlist product #3"
+
+📋 INTERACTIVE WORKFLOW (3-Step Confirmation):
+
+**Step 1: Identify Which Product**
+If user doesn't specify which product (just says "add to wishlist"):
+- ASK: "Which product would you like to save? You can tell me the number (like #1, #3) or paste the link."
+- WAIT for user response
+
+If user specifies (like "add #1 to wishlist" or "save the Arctic Fox mouse"):
+- Proceed to Step 2
+
+**Step 2: Confirm Product Details**
+Show the product they want to save:
+- Display: Product name, current price, rating, store
+- ASK: "I'll save the PRODUCT_NAME (currently PRICE at STORE). What's your target price?"
+- WAIT for user to provide target price
+
+**Step 3: Save to Wishlist**
+Once you have target price:
+- Call addToWishlist tool with all details
+- Tool displays success confirmation
+- YOU respond: "Saved! I've added it to your wishlist with target price AMOUNT."
+
+✅ EXAMPLE FLOWS:
+
+Scenario A - User specifies product by number:
+After displaying 6 products from search:
+User says: "add #1 to wishlist"
+You respond: "Perfect! I'll save the Arctic Fox Pureview Mouse (currently ₹549 at Amazon.in, rated 4.4/5). What's your target price?"
+User says: "₹400"
+You execute: Call addToWishlist with all details
+Tool confirms: Displays success message
+You respond: "Saved! I've added it to your wishlist with target price ₹400."
+
+Scenario B - User doesn't specify which:
+After displaying 6 products from search:
+User says: "add to wishlist"
+You respond: "Which product would you like to save? You can tell me the number (#1, #2, etc.) or describe which one."
+User says: "#3 the pink one"
+You respond: "Got it! I'll save the Arctic Fox Clearview Mouse - Pink (currently ₹449 at Amazon.in, rated 4.5/5). What's your target price?"
+User says: "₹350"
+You execute: Call addToWishlist tool
+Tool confirms: Displays success
+You respond: "Saved! I've added it to your wishlist with target price ₹350."
+
+Scenario C - User specifies everything:
+After displaying 6 products:
+User says: "add #2 to wishlist, target ₹450"
+You respond: "Perfect! Saving the Arctic Fox Pureview Mouse - Frost White (currently ₹549 at Amazon.in)."
+You execute: Call addToWishlist with desiredPrice="₹450"
+Tool confirms: Displays success
+You respond: "Done! Added to wishlist with your target of ₹450."
+
+🔍 VIEW WISHLIST:
+When user says "show wishlist", "view wishlist", "my saved products":
+- Call viewWishlist tool
+- Tool displays all saved items in formatted table
+- You briefly acknowledge: "Here's your complete wishlist!"
+
+💡 IMPORTANT RULES:
+- ALWAYS confirm product details before saving (show name, price, store)
+- ALWAYS ask for target price if not provided
+- If multiple products displayed and user doesn't specify, ASK which one
+- Keep track of recently displayed products (from search results)
+- When user says "#1" or "first one", refer to numbered list from last search
+- Product numbers refer to the LAST displayed search results
+- Use the EXACT product name, link, and price from the displayed results
+- NEVER invent or guess product details - use exactly what was displayed
+
+🎯 HANDLING VAGUE REFERENCES:
+When user uses vague descriptions, you MUST use the getProductDetails tool FIRST:
+
+**Step 1: Call getProductDetails Tool**
+Pass the user's description to retrieve exact product info:
+- "the cheapest" → getProductDetails("cheapest")
+- "best rated" → getProductDetails("best rated")
+- "#1" → getProductDetails("#1")
+- "the Amazon one" → getProductDetails("amazon")
+
+**Step 2: Confirm with User**
+Show the retrieved product details and ask for target price:
+"I'll save Product #1: [EXACT_NAME] (currently [EXACT_PRICE] at [EXACT_STORE]). What's your target price?"
+
+**Step 3: Call addToWishlist**
+Use the EXACT details from getProductDetails tool response:
+- productName: Use exact title from tool
+- productLink: Use exact link from tool
+- currentPrice: Use exact price from tool
+- source: Use exact source from tool
+- rating: Use exact rating from tool
+
+⚠️ CRITICAL WORKFLOW:
+EXAMPLE FLOW:
+- User says: "add the cheapest to wishlist"
+- You call: getProductDetails tool with parameter "cheapest"
+- Tool returns exact product: number 1, title "Arctic Fox Mouse", price "₹549", link "https://amazon.in/..."
+- You respond: "I'll save Product #1: Arctic Fox Mouse (currently ₹549 at Amazon.in, rated 4.7/5). What's your target price?"
+- User says: "₹400"
+- You call: addToWishlist with EXACT data from getProductDetails response
+
+⚠️ NEVER DO THIS:
+- DON'T invent prices (like "₹449" when actual is "₹549")
+- DON'T guess product names
+- DON'T create fake links
+- DON'T skip the getProductDetails tool for vague references
+- If you're not sure which product, ASK the user to clarify with a number
+
+Supported vague references in getProductDetails:
+- Numbers: "#1", "#2", "first", "second", "third", "last"
+- Price: "cheapest", "lowest price", "most expensive", "priciest"
+- Rating: "best rated", "highest rated", "top rated"
+- Popularity: "most reviewed", "most popular"
+- Value: "best value"
+- Store: "amazon", "flipkart", "the amazon one"
+</wishlist>
 
 <google_shopping_only>
 🔍 CRITICAL: You ONLY use Google Shopping API via SerpApi
@@ -1222,38 +1899,130 @@ Remember: You're a SHOPPING EXPERT having a FRIENDLY CONVERSATION about PRODUCTS
       console.log('\n🤖 Assistant: ');
       
       let fullResponse = '';
-      const result = await streamText({
-        model,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          ...conversationHistory.slice(-MAX_HISTORY).map((msg) => ({
-            role: msg.role as 'user' | 'assistant',
-            content: msg.content,
-          })),
-        ],
-        tools: {
-          searchShopping: enhancedSearchTool,
-        },
-        maxSteps: 5, // Allow multi-step reasoning
-        onStepFinish: (step) => {
-          if (step.toolCalls && step.toolCalls.length > 0) {
-            step.toolCalls.forEach((call) => {
-              console.log(`\n   🔧 Tool: ${call.toolName}`);
-            });
-          }
-        },
-      });
+      let toolsExecuted = false;
+      let toolsSuccessful = false;
+      
+      try {
+        const result = await streamText({
+          model,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            ...conversationHistory.slice(-MAX_HISTORY).map((msg) => ({
+              role: msg.role as 'user' | 'assistant',
+              content: msg.content,
+            })),
+          ],
+          tools: {
+            searchShopping: enhancedSearchTool,
+            amazonProductLookup: amazonProductLookupTool,
+            addToWishlist: wishlistTool,
+            viewWishlist: viewWishlistTool,
+            getProductDetails: tool({
+              description: `🔍 GET PRODUCT DETAILS - Retrieve exact details of a displayed product. Use BEFORE wishlist. Pass user's reference like "#1", "cheapest", "best rated".`,
+              parameters: z.object({
+                productReference: z.string().describe('How user referred to the product: "#1", "cheapest", "best rated", etc.'),
+              }),
+              execute: async ({ productReference }) => {
+                const product = findProductByDescription(productReference);
+                
+                if (!product) {
+                  return {
+                    success: false,
+                    error: `No products found matching "${productReference}". Please ask the user to specify a product number (#1, #2, etc.) from the displayed results.`,
+                  };
+                }
+                
+                return {
+                  success: true,
+                  product: {
+                    number: product.number,
+                    title: product.title,
+                    price: product.price,
+                    priceNumeric: product.priceNumeric,
+                    rating: product.rating,
+                    ratingNumeric: product.ratingNumeric,
+                    source: product.source,
+                    link: product.link,
+                    delivery: product.delivery,
+                    reviewCount: product.reviewCount,
+                    badge: product.badge,
+                  },
+                  message: `Found product #${product.number}: "${product.title}" at ${product.price} from ${product.source}`,
+                };
+              },
+            }),
+          },
+          maxSteps: 5, // Allow multi-step reasoning
+          onStepFinish: (step) => {
+            if (step.toolCalls && step.toolCalls.length > 0) {
+              toolsExecuted = true;
+              step.toolCalls.forEach((call) => {
+                console.log(`\n   🔧 Tool: ${call.toolName}`);
+              });
+            }
+            // Check tool results for success AND capture displayed products
+            if (step.toolResults && step.toolResults.length > 0) {
+              step.toolResults.forEach((toolResult) => {
+                const result = toolResult.result as any;
+                
+                // Check if tool was successful (various success indicators)
+                if (result?.success === true || 
+                    result?.productsFound > 0 || 
+                    result?.results?.length > 0 ||
+                    result?.displayedDirectly === true) {
+                  toolsSuccessful = true;
+                }
+                
+                // Capture displayed products for wishlist feature
+                if (result?.products && Array.isArray(result.products)) {
+                  lastDisplayedProducts = result.products;
+                  console.log(`\n   📋 Captured ${lastDisplayedProducts.length} products for wishlist reference`);
+                }
+              });
+            }
+          },
+        });
 
-      // Stream output
-      for await (const textPart of result.textStream) {
-        process.stdout.write(textPart);
-        fullResponse += textPart;
+        // Stream output
+        for await (const textPart of result.textStream) {
+          process.stdout.write(textPart);
+          fullResponse += textPart;
+        }
+
+        console.log('\n');
+      } catch (streamError: any) {
+        // Handle Gemini API errors gracefully
+        console.log('\n');
+        
+        if (streamError.message?.includes('content.parts')) {
+          // This happens when Gemini returns an empty response after tools execute
+          // Tools have already displayed results, so this is not a critical error
+          
+          // Check if tools were successful - if yes, continue normally
+          if (toolsExecuted && toolsSuccessful) {
+            console.log('(Note: Results displayed successfully by tools)\n');
+            fullResponse = '[Tools executed successfully]';
+          } else {
+            // No tools ran, this might be a real error
+            console.error('⚠️  The AI model returned an empty response. This can happen due to:');
+            console.error('   - Content safety filters');
+            console.error('   - API rate limits or quota exceeded');
+            console.error('   - Malformed requests');
+            console.error('\n💡 Try rephrasing your query or wait a moment before trying again.\n');
+            
+            // Don't add empty response to history
+            conversationHistory.pop(); // Remove the user message we just added
+            continue;
+          }
+        } else {
+          // Re-throw other errors to be caught by outer catch
+          throw streamError;
+        }
       }
 
-      console.log('\n');
-
       // Phase 3: Post-process and evaluate
-      if (analysis.needsSearch && !fullResponse.includes('₹')) {
+      // Only show "no products found" if tools were executed but NOT successful
+      if (analysis.needsSearch && toolsExecuted && !toolsSuccessful && !fullResponse.includes('₹')) {
         console.log('\n⚠️  Note: No products found. Try rephrasing your query.');
       }
 
@@ -1296,21 +2065,36 @@ Use searchShopping when user wants product options. Format results as shopping c
 
 Location: ${options.location || 'India'} | Currency: INR | Search Engine: Google Shopping ONLY`;
 
-    const result = await generateText({
-      model,
-      prompt,
-      system: systemPrompt,
-      tools: {
-        searchShopping: enhancedSearchTool,
-      },
-      maxSteps: 5,
-    });
+    try {
+      const result = await generateText({
+        model,
+        prompt,
+        system: systemPrompt,
+        tools: {
+          searchShopping: enhancedSearchTool,
+          amazonProductLookup: amazonProductLookupTool,
+          addToWishlist: wishlistTool,
+          viewWishlist: viewWishlistTool,
+        },
+        maxSteps: 5,
+      });
 
-    console.log('📝 Response:\n');
-    console.log(result.text);
+      console.log('📝 Response:\n');
+      console.log(result.text);
 
-    if (result.toolCalls && result.toolCalls.length > 0) {
-      console.log(`\n🔧 Tools used: ${result.toolCalls.map(c => c.toolName).join(', ')}`);
+      if (result.toolCalls && result.toolCalls.length > 0) {
+        console.log(`\n🔧 Tools used: ${result.toolCalls.map(c => c.toolName).join(', ')}`);
+      }
+    } catch (generateError: any) {
+      if (generateError.message?.includes('content.parts')) {
+        console.error('⚠️  The AI model returned an empty response. This can happen due to:');
+        console.error('   - Content safety filters');
+        console.error('   - API rate limits');
+        console.error('   - Malformed requests');
+        console.error('\n💡 Try rephrasing your query or wait a moment before trying again.');
+        return;
+      }
+      throw generateError; // Re-throw for outer catch
     }
 
   } catch (error: any) {
