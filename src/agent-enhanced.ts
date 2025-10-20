@@ -619,6 +619,9 @@ const amazonProductLookupTool = tool({
 const wishlistTool = tool({
   description: `💝 WISHLIST - Save Product for Later
   
+  ⚠️ CRITICAL: If user used vague reference (cheapest, best rated, #1), 
+  you MUST call getProductDetails FIRST to get exact product data!
+  
   Use this when user wants to save/bookmark a product with target price.
   
   ⚠️ WHEN TO USE:
@@ -634,15 +637,16 @@ const wishlistTool = tool({
   💡 IMPORTANT:
   - Ask for desired/target price if not provided
   - Use the most recently displayed product (from search or Amazon lookup)
-  - Confirm which product to save if multiple were shown`,
+  - Confirm which product to save if multiple were shown
+  - ⚠️ CRITICAL: productLink must be the EXACT link from getProductDetails, not a guessed link!`,
   
   parameters: z.object({
-    productName: z.string().describe('Name of the product to save'),
-    productLink: z.string().describe('Direct purchase link'),
-    currentPrice: z.string().describe('Current price (e.g., "₹549" or "$15.99")'),
+    productName: z.string().describe('EXACT name from getProductDetails tool response'),
+    productLink: z.string().describe('EXACT direct purchase link from getProductDetails tool response (NOT the original link user pasted!)'),
+    currentPrice: z.string().describe('EXACT current price from getProductDetails (e.g., "₹549")'),
     desiredPrice: z.string().describe('User\'s target/desired price (e.g., "₹400" or "$10")'),
-    rating: z.string().optional().describe('Product rating (e.g., "4.5/5")'),
-    source: z.string().describe('Store/platform name (e.g., "Amazon.in", "Flipkart")'),
+    rating: z.string().optional().describe('EXACT product rating from getProductDetails (e.g., "4.5/5")'),
+    source: z.string().describe('EXACT store/platform name from getProductDetails (e.g., "Amazon.in", "Flipkart")'),
   }),
   
   execute: async ({ productName, productLink, currentPrice, desiredPrice, rating, source }) => {
@@ -737,22 +741,33 @@ const viewWishlistTool = tool({
 const getProductDetailsTool = tool({
   description: `🔍 GET PRODUCT DETAILS - Retrieve exact details of a displayed product
   
-  ⚠️ CRITICAL: Use this tool BEFORE calling addToWishlist!
+  ⚠️ MANDATORY: Use this tool BEFORE calling addToWishlist when user uses vague references!
   
   WHEN TO USE:
   - User wants to add a product to wishlist using vague reference
-  - Examples: "add the cheapest", "save the best rated", "wishlist #1"
+  - Examples: "add the cheapest", "save the best rated", "wishlist #1", "the Amazon one"
   - You need exact product details (name, price, link, rating, source)
   
   WHY USE THIS:
   - You CANNOT invent product details - you must use exact data
   - This tool retrieves the ACTUAL displayed product information
+  - Returns the CORRECT product link (not the link user originally pasted!)
   - Ensures correct price, link, and name are saved to wishlist
+  
+  WHAT IT RETURNS:
+  - success: true/false
+  - product.number: Product number (#1, #2, etc.)
+  - product.title: EXACT product name
+  - product.link: ⚠️ CORRECT product link (use this in addToWishlist!)
+  - product.price: EXACT current price (formatted string like "₹549")
+  - product.priceNumeric: Numeric price value
+  - product.rating: EXACT rating (formatted like "4.7/5")
+  - product.source: EXACT store name (e.g., "Amazon.in")
   
   HOW IT WORKS:
   - Pass the user's description (e.g., "cheapest", "#1", "best rated")
   - Returns exact product details from last search results
-  - Use returned data to call addToWishlist with accurate information
+  - Copy ALL returned fields to addToWishlist parameters
   
   SUPPORTED REFERENCES:
   - Numbers: "#1", "#2", "first", "second", "last"
@@ -1699,7 +1714,16 @@ When user says "show wishlist", "view wishlist", "my saved products":
 - NEVER invent or guess product details - use exactly what was displayed
 
 🎯 HANDLING VAGUE REFERENCES:
-When user uses vague descriptions, you MUST use the getProductDetails tool FIRST:
+⚠️ MANDATORY: When user uses ANY vague description (not an exact product number), you MUST call getProductDetails tool FIRST!
+
+**Vague references that REQUIRE getProductDetails call:**
+- "the cheapest", "cheapest one", "lowest price"
+- "most expensive", "priciest" 
+- "best rated", "highest rated", "top rated"
+- "most reviewed", "most popular"
+- "best value", "the good one"
+- "the Amazon one", "the Flipkart one"
+- "first one", "second one", "last one" (use "#1", "#2" instead)
 
 **Step 1: Call getProductDetails Tool**
 Pass the user's description to retrieve exact product info:
@@ -1708,17 +1732,24 @@ Pass the user's description to retrieve exact product info:
 - "#1" → getProductDetails("#1")
 - "the Amazon one" → getProductDetails("amazon")
 
+⚠️ The tool will return the COMPLETE product object with correct link, price, name, rating!
+
 **Step 2: Confirm with User**
 Show the retrieved product details and ask for target price:
 "I'll save Product #1: [EXACT_NAME] (currently [EXACT_PRICE] at [EXACT_STORE]). What's your target price?"
 
 **Step 3: Call addToWishlist**
 Use the EXACT details from getProductDetails tool response:
-- productName: Use exact title from tool
-- productLink: Use exact link from tool
-- currentPrice: Use exact price from tool
-- source: Use exact source from tool
-- rating: Use exact rating from tool
+- productName: Use exact title from tool response
+- productLink: ⚠️ CRITICAL - Use exact link from tool response (NOT the original link user pasted!)
+- currentPrice: Use exact price from tool response
+- source: Use exact source from tool response
+- rating: Use exact rating from tool response
+
+⚠️ CRITICAL: The link returned by getProductDetails is the ACTUAL product link, not the link the user originally pasted!
+Example: User pastes amazon.in/dp/B123 → searches → finds 5 products → user says "cheapest"
+→ getProductDetails returns the cheapest product with its OWN link (e.g., amazon.in/dp/B456)
+→ You MUST use B456 link, NOT the original B123 link!
 
 ⚠️ CRITICAL WORKFLOW:
 EXAMPLE FLOW:
