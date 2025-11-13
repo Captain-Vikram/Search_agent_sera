@@ -31,6 +31,19 @@ A conversational-first shopping agent powered by **Vercel AI SDK**, **Google Gem
    npm run build
    ```
 
+## Testing & Quality Gates
+
+- Unit tests: `npm run test`
+- Watch mode: `npm run test:watch`
+- Coverage report: `npm run test:coverage`
+- Smoke test (interactive, requires valid API keys):
+
+  ```powershell
+  $env:SMOKE_TEST_LIVE="1"; npm run smoke
+  ```
+
+  Remove `SMOKE_TEST_LIVE` after the run to avoid accidental live calls.
+
 ## Usage
 
 ### Agent Mode (Recommended - Agentic Behavior)

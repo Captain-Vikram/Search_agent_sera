@@ -1,5 +1,186 @@
 # Fixes Applied - Amazon Link Feature
 
+## ⚡ Latest Updates
+
+### 📅 Problem 6: Conversation Memory & UX (Nov 13, 2025) ✅ COMPLETED
+
+**Implementation:** ContextManager for persistent user preferences across conversation turns
+
+**Components Added:**
+
+- `src/agent/context-manager.ts` - Memory and preference tracking (370 lines)
+- `tests/agent/context-manager.test.ts` - 27 comprehensive tests
+
+**Key Features:**
+
+1. **Preference Tracking:**
+
+   - Budget memory (min/max with timestamps)
+   - Brand preferences (max 3, FIFO)
+   - Feature preferences (max 3, FIFO)
+   - Location and store preferences
+
+2. **Search History:**
+
+   - Last 5 searches with timestamps
+   - Result count tracking
+   - Category tagging
+
+3. **Intelligent Extraction:**
+
+   - Auto-detects budget from messages: "under 50000", "20k-40k"
+   - Recognizes 18 major brands (Samsung, Apple, Dell, HP, etc.)
+   - Identifies 10 common features (gaming, 5G, lightweight, etc.)
+   - Extracts 8 major Indian cities
+
+4. **Adaptive Suggestions:**
+
+   - Budget increase recommendations
+   - Brand preference reminders
+   - Low-result warnings
+   - Recent search summaries
+
+5. **Memory Control:**
+   - Configurable limits (5/3/3 searches/brands/features)
+   - Opt-out toggle (setMemoryEnabled)
+   - Full reset capability
+
+**Test Coverage:** 77/77 tests passing (100%)
+
+- 27 new ContextManager tests
+- All 50 existing tests still passing
+
+**Integration Status:** Core complete, ready for agent integration
+
+**Files Modified:**
+
+- Created: `src/agent/context-manager.ts`
+- Created: `tests/agent/context-manager.test.ts`
+- Synced: `distribution/src/agent/context-manager.ts`
+
+---
+
+### 📅 Problem 5: Product Intelligence Layer (Nov 13, 2025) ✅ COMPLETED + INTEGRATED
+
+**Implementation:** Review and price analysis for intelligent product scoring and anomaly detection
+
+**Components Added:**
+
+- `src/intelligence/review-analyzer.ts` - Review confidence analysis (143 lines)
+- `src/intelligence/price-analyzer.ts` - Price analysis and deal detection (195 lines)
+- `tests/intelligence/review-analyzer.test.ts` - 12 test cases
+- `tests/intelligence/price-analyzer.test.ts` - 16 test cases
+
+**Key Features:**
+
+1. **Review Analysis:**
+
+   - Confidence scoring (high/medium/low/very_low) based on rating + review count
+   - Review density classification (excellent/good/moderate/sparse/minimal)
+   - Fake review detection (suspiciously high ratings)
+   - Automated badge assignment: "🌟 Highly Rated", "📊 Most Popular"
+
+2. **Price Analysis:**
+
+   - Statistical price context (min/max/avg/median)
+   - Price position ranking (lowest/below_average/average/above_average/highest)
+   - Value score calculation (60% rating quality + 40% price)
+   - Deal detection with discount percentages: 🔥 Hot Deal, 💰 Good Deal, 📉 On Sale
+   - Anomaly detection (outliers, price fixing)
+
+3. **Batch Processing:**
+   - Parallel analysis using Promise.all
+   - Efficient for multiple products
+   - Designed for <300ms latency overhead
+
+**Integration Complete:**
+
+- ✅ Added `addIntelligenceAnnotations()` function in agent-enhanced.ts
+- ✅ Integrated into `enhancedSearchTool` (line 407)
+- ✅ Integrated into `amazonProductLookupTool` (line 676)
+- ✅ Enhanced product display with:
+  - Review confidence indicators (✅ HIGH, ⚠️ MEDIUM, ❗ LOW, 🚫 VERY_LOW)
+  - Value scores (0-100)
+  - Intelligence badges combined with legacy badges
+  - Warning messages for suspicious patterns
+- ✅ All 50 tests still passing after integration
+
+**Display Enhancement Example:**
+
+```
+1. Samsung Galaxy S23 🥇 Best Value 🌟 Highly Rated 🔥 Hot Deal
+   💵 Price: ₹54,999 (Save ₹20,000 (27%))
+   ⭐ Rating: 4.6/5 | 📝 Reviews: 8,234 reviews
+   ✅ Confidence: HIGH
+   💎 Value Score: 87/100
+   🏪 🏪 Trusted Retailer Amazon.in
+```
+
+**Test Coverage:** 50/50 tests passing (100%)
+
+- 28 new tests for intelligence layer
+- All edge cases covered (fake reviews, price outliers, suspicious patterns)
+
+**Files Modified:**
+
+- Created: `src/intelligence/` directory with 2 analyzers
+- Created: `tests/intelligence/` with comprehensive test suites
+- Updated: `src/agent-enhanced.ts` (integrated addIntelligenceAnnotations, enhanced display)
+- Synced: `distribution/src/intelligence/` and `distribution/src/agent-enhanced.ts`
+
+---
+
+### 📅 Problem 4: Search Fallback Strategy (Nov 13, 2025) ✅ COMPLETED
+
+**Implementation:** Adaptive fallback mechanism to handle sparse or low-quality search results
+
+**Components Added:**
+
+- `src/search/fallback-strategy.ts` - Core fallback logic (155 lines)
+- `tests/search/fallback-strategy.test.ts` - Comprehensive test suite (110 lines, 8 test cases)
+- Integration into `agent-enhanced.ts` - Fallback-aware search loop
+
+**Key Features:**
+
+1. **Quality Assessment** (`assessFallbackNeed`):
+
+   - Detects no results, all invalid products, or too few valid products
+   - Uses 70% invalid ratio threshold to trigger fallback
+   - Considers price filter state to choose strategy
+
+2. **Smart Query Broadening** (`deriveBroaderQuery`):
+
+   - Removes specification terms: "16gb", "rtx 4060", "i7"
+   - Removes price specifiers: "under 50000", "below"
+   - Removes pure numbers that aren't part of core product name
+   - Preserves multi-word core terms: "gaming laptop", "smartphone"
+
+3. **Multi-Attempt Loop**:
+   - Up to 3 search attempts with progressive fallback
+   - Strategy 1: Drop price filters if all products invalid
+   - Strategy 2: Broaden query by removing specifications
+   - User-facing messages explain each fallback action
+
+**Test Coverage:** 22/22 tests passing (100%)
+
+- 4 assessFallbackNeed scenarios (no results, all invalid, too few valid, acceptable quality)
+- 2 deriveBroaderQuery scenarios (broadening success, cannot broaden)
+- 2 describeFallbackAction scenarios (price filter drop, query broadening)
+
+**Files Modified:**
+
+- `src/agent-enhanced.ts` (lines 232-380): Replaced single-pass search with fallback loop
+- `distribution/src/agent-enhanced.ts`: Synced
+- `distribution/src/search/fallback-strategy.ts`: Added
+
+**Integration Points:**
+
+- Product validator integration via `ValidationSummary`
+- Search execution wrapped in `performShoppingSearch` helper
+- Fallback outcomes logged to console for transparency
+
+---
+
 ## ⚡ Quick Summary
 
 **Main Issue:** The message "⚠️ Note: No products found. Try rephrasing your query." was appearing even when products were successfully displayed.

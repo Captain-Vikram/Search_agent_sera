@@ -1,31 +1,44 @@
 import readline from 'readline';
 // Use global fetch (Node 18+) or global polyfill; undici will be used if necessary at runtime
+import { safeGeminiCall } from './validation/api-validator.js';
 
 type ChatOpts = {
   model?: string | undefined;
 };
 
 // Get Gemini model via Vercel AI SDK
-export async function getModel() {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new Error('GEMINI_API_KEY is required in env');
+export async function getModel(preferredModel?: string) {
+  // @ai-sdk/google expects GOOGLE_GENERATIVE_AI_API_KEY
+  const apiKey = process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+  if (!apiKey) throw new Error('GOOGLE_GENERATIVE_AI_API_KEY is required in env');
   
-  const modelName = process.env.DEFAULT_MODEL ?? 'gemini-1.5-flash';
+  const modelName = preferredModel ?? process.env.DEFAULT_MODEL ?? 'gemini-2.5-flash-lite';
   const { google } = await import('@ai-sdk/google');
   
   return google(modelName);
 }
 
 export async function chatOnce(prompt: string, opts?: ChatOpts) {
-  const model = await getModel();
+  const model = await getModel(opts?.model);
   const { generateText } = await import('ai');
   
-  const result = await generateText({
-    model,
-    prompt
-  });
-  
-  return result.text;
+  const result = await safeGeminiCall(
+    () => generateText({
+      model,
+      prompt,
+    }),
+    {
+      context: 'bot.chatOnce',
+      minimumSuccessParts: 1,
+    },
+  );
+
+  if (!result.ok || !result.data) {
+    const message = result.error?.rawMessage ?? result.error?.message ?? 'Gemini call failed';
+    throw new Error(message);
+  }
+
+  return result.data.text;
 }
 
 export async function startConversation(opts?: ChatOpts) {
@@ -36,7 +49,7 @@ export async function startConversation(opts?: ChatOpts) {
   });
 
   console.log('Starting conversation with context. Type "exit" to quit, "clear" to reset history.');
-  const model = await getModel();
+  const model = await getModel(opts?.model);
   const { streamText } = await import('ai');
   
   // Conversation history with context window
@@ -65,11 +78,26 @@ export async function startConversation(opts?: ChatOpts) {
       }
 
       // Stream response for better UX
-      const result = await streamText({
-        model,
-        system: systemPrompt,
-        messages: conversationHistory
-      });
+      const streamResult = await safeGeminiCall(
+        () => streamText({
+          model,
+          system: systemPrompt,
+          messages: conversationHistory,
+        }),
+        {
+          context: 'bot.startConversation.stream',
+          validateResponse: false,
+        },
+      );
+
+      if (!streamResult.ok || !streamResult.data) {
+        const message = streamResult.error?.rawMessage ?? streamResult.error?.message ?? 'Gemini streaming failed';
+        console.error('Error from AI:', message);
+        conversationHistory.pop();
+        continue;
+      }
+
+      const result = streamResult.data;
 
       process.stdout.write('\nAI: ');
       let fullResponse = '';

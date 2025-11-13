@@ -15,7 +15,10 @@
     "chat-enhanced": "node ./dist/index.js chat-enhanced",
     "lint": "eslint . --ext .ts",
     "prepare": "",
-    "test": "echo \"No tests configured\" && exit 0"
+    "test": "vitest run",
+    "test:watch": "vitest watch",
+  "test:coverage": "vitest run --coverage",
+  "smoke": "ts-node --esm --skip-project scripts/smoke-test.ts"
   },
   "dependencies": {
     "ai": "^3.4.33",
@@ -31,6 +34,8 @@
     "@typescript-eslint/parser": "^6.0.0",
     "eslint": "^8.0.0",
     "ts-node": "^10.9.2",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "@vitest/coverage-v8": "^2.1.4",
+    "vitest": "^2.1.4"
   }
 }

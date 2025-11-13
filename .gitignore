@@ -3,6 +3,11 @@ node_modules/
 
 # Build output
 dist/
+distribution/
+tests/
+build/
+improve/
+benchmarks/
 
 # Environment variables
 .env
