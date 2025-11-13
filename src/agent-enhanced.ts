@@ -1,5 +1,7 @@
 /**
  * Enhanced Agentic System with Advanced Capabilities
+ * - AI-powered search planning with LLM reasoning
+ * - Multi-query candidate execution and aggregation
  * - Intelligent query analysis and planning
  * - Smart tool selection and orchestration
  * - Result synthesis and validation
@@ -10,6 +12,13 @@ import { generateText, streamText, tool } from 'ai';
 import { z } from 'zod';
 import { getModel, searchShopping } from './bot.js';
 import * as readline from 'readline';
+import { 
+  planSearch, 
+  formatPlannerExplanation, 
+  extractSearchParams,
+  type PlannerOutput,
+  type CandidateQuery 
+} from './agent/search-planner.js';
 
 // ============================================================================
 // Types and Interfaces
@@ -231,64 +240,102 @@ const enhancedSearchTool = tool({
   
   execute: async ({ query, num, location, minPrice, maxPrice }) => {
     try {
-      console.log(`\n🔍 Searching Google Shopping (India): "${query}"${minPrice ? ` | Budget: ₹${minPrice.toLocaleString()}-₹${maxPrice?.toLocaleString()}` : ''}...`);
+      console.log(`\n🎯 AI-Enhanced Search Starting...`);
+      console.log(`📝 User Query: "${query}"`);
       
-      // Request more results to ensure we get quality products after filtering
-      const searchNum = num || 25;
+      // ============================================
+      // STEP 1: AI-POWERED SEARCH PLANNING
+      // ============================================
+      let plan: PlannerOutput;
+      let usedFallback = false;
       
-      const results = await searchShopping(query, {
-        num: searchNum,
-        location: location || 'India',
-        google_domain: 'google.co.in',
-        hl: 'en',  // English
-        gl: 'in',  // India
-        currency: 'INR',
-      });
-
-      if (!results?.shopping_results || results.shopping_results.length === 0) {
+      try {
+        console.log(`\n🤖 Analyzing query with AI planner...`);
+        plan = await planSearch({
+          userMessage: query,
+          context: {
+            // Add context from conversation if available
+          },
+          maxCandidates: 5,
+          temperature: 0.1,
+        });
+        
+        console.log(`\n✨ Search Plan Generated:`);
+        console.log(formatPlannerExplanation(plan));
+        console.log();
+      } catch (plannerError: any) {
+        console.log(`⚠️  AI planner unavailable, using direct search: ${plannerError.message}`);
+        usedFallback = true;
+        
+        // Fallback: Use original query as single candidate
+        plan = {
+          queryIntent: `Search for ${query}`,
+          priorities: [],
+          candidateQueries: [{
+            query: query,
+            weight: 1.0,
+            rationale: 'Direct user query',
+          }],
+        };
+      }
+      
+      // Override budget from parameters if provided
+      if (minPrice || maxPrice) {
+        plan.budget = {
+          min: minPrice,
+          max: maxPrice,
+        };
+      }
+      
+      const searchParams = extractSearchParams(plan);
+      
+      // ============================================
+      // STEP 2: EXECUTE MULTI-QUERY SEARCH
+      // ============================================
+      const candidateResults = await executeMultiQuerySearch(
+        plan.candidateQueries,
+        searchParams
+      );
+      
+      // ============================================
+      // STEP 3: AGGREGATE & DEDUPLICATE RESULTS
+      // ============================================
+      console.log(`\n🔄 Aggregating results from ${candidateResults.length} strategies...`);
+      
+      const aggregated = aggregateMultiQueryResults(candidateResults);
+      
+      if (aggregated.length === 0) {
         const smartSuggestions = generateRefinementSuggestions(query, 0, minPrice, maxPrice);
         return {
           status: 'no_results',
-          message: '❌ No products found matching your criteria.',
+          message: '❌ No products found matching your criteria across all search strategies.',
           suggestions: smartSuggestions,
-          refinedQuery: query.split(' ').slice(0, 2).join(' '), // Simplified version
+          refinedQuery: query.split(' ').slice(0, 2).join(' '),
         };
       }
-
-      console.log(`   📦 Raw results: ${results.shopping_results.length} products`);
-
-      // Filter by price if specified (before formatting/sorting)
-      let filtered = results.shopping_results;
-      if (minPrice || maxPrice) {
-        filtered = filtered.filter((item: any) => {
-          const price = item.extracted_price;
-          if (!price) return false;
-          if (minPrice && price < minPrice) return false;
-          if (maxPrice && price > maxPrice) return false;
-          return true;
-        });
-        console.log(`   💰 After price filter: ${filtered.length} products`);
-      }
-
-      // Format and get TOP 5 with best ratings, sorted by price
-      const formatted = formatEnhancedResults(filtered, results);
       
-      // Add badges to identify best value, cheapest, highest rated, etc.
+      console.log(`   ✅ Found ${aggregated.length} unique products after deduplication`);
+      
+      // Take top 6 best products
+      const formatted = aggregated.slice(0, 6);
+      
+      // ============================================
+      // STEP 4: ADD BADGES & ENHANCEMENTS
+      // ============================================
       addBadges(formatted);
       
-      console.log(`   ⭐ Top 5 best products (by rating & price)`);
-      
       if (formatted.length === 0) {
-        const smartSuggestions = generateRefinementSuggestions(query, filtered.length, minPrice, maxPrice);
+        const smartSuggestions = generateRefinementSuggestions(query, aggregated.length, minPrice, maxPrice);
         return {
           status: 'filtered_out',
-          message: `⚠️ Found ${filtered.length} products but none with good ratings in your price range.`,
+          message: `⚠️ Found ${aggregated.length} products but none met quality standards (reliable stores, good ratings, sufficient reviews).`,
           suggestions: smartSuggestions.length > 0 ? smartSuggestions : [
-            '💰 Increase your budget slightly',
+            '💰 Adjust your budget range',
             '🔄 Try a different product category or brand',
-            '📊 Remove price filters to see all options',
+            '📊 Search for more popular/established products',
+            '🏪 Quality filters applied: Only Amazon/Flipkart/major retailers, 3.8+ rating, 50+ reviews',
           ],
-          rawCount: filtered.length,
+          rawCount: aggregated.length,
         };
       }
 
@@ -303,13 +350,17 @@ const enhancedSearchTool = tool({
         generateRefinementSuggestions(query, formatted.length, minPrice, maxPrice) : [];
 
       // ============================================
-      // DISPLAY RESULTS DIRECTLY (NO LLM PROCESSING)
+      // STEP 5: DISPLAY RESULTS WITH STRATEGY INFO
       // ============================================
       console.log('\n' + '='.repeat(120));
-      console.log(`🛍️  SEARCH RESULTS: ${formatted.length} Products Found`);
+      console.log(`🛍️  AI-ENHANCED SEARCH RESULTS: ${formatted.length} Best Products`);
       console.log('='.repeat(120));
-      console.log(`📊 Total Searched: ${results.shopping_results.length} | Filtered: ${filtered.length} | Showing Top: ${formatted.length}`);
+      console.log(`🤖 Strategy: ${usedFallback ? 'Direct Search' : `Multi-Query AI (${plan.candidateQueries.length} strategies)`}`);
       console.log(`💰 Price Range: ₹${minPriceFound.toLocaleString('en-IN')} - ₹${maxPriceFound.toLocaleString('en-IN')} | Average: ₹${avgPrice.toLocaleString('en-IN')}`);
+      if (plan.priorities.length > 0) {
+        console.log(`🎯 Focus: ${plan.priorities.join(', ')}`);
+      }
+      console.log(`✅ Quality Filters: Reliable stores only (Amazon/Flipkart/Major retailers) • 3.8+ rating • 50+ reviews • New products`);
       console.log('='.repeat(120));
       console.log();
 
@@ -318,6 +369,8 @@ const enhancedSearchTool = tool({
         const num = idx + 1;
         const badge = (product as any).badge || '';
         const dealTag = product.isDeal ? ' 🔥 DEAL' : '';
+        const strategyTag = (product as any).candidateQuery ? 
+          ` [Via: "${(product as any).candidateQuery}"]` : '';
         
         console.log(`${num}. ${product.title}${badge ? ` ${badge}` : ''}${dealTag}`);
         console.log(`   💵 Price: ${product.price}${product.savings ? ` (Save ${product.savings})` : ''}`);
@@ -325,22 +378,31 @@ const enhancedSearchTool = tool({
         console.log(`   🏪 Store: ${product.merchantBadge} ${product.source}${product.merchantTier === 'third-party' || product.merchantTier === 'unknown' ? ` (Trust: ${product.merchantTrustScore}/100)` : ''}`);
         if (product.delivery) console.log(`   🚚 Delivery: ${product.delivery}`);
         if (product.isSecondHand) console.log(`   ⚠️  SECOND-HAND: ${product.secondHandCondition}`);
+        if (!usedFallback && (product as any).candidateQuery) {
+          const weight = ((product as any).candidateWeight * 100).toFixed(0);
+          console.log(`   🎯 Strategy: "${(product as any).candidateQuery}" (${weight}% relevance)`);
+        }
         console.log(`   🔗 Link: ${product.link}`);
         console.log();
       });
 
       console.log('='.repeat(120));
+      if (!usedFallback) {
+        console.log(`💡 AI analyzed your query and searched ${plan.candidateQueries.length} different strategies for best results`);
+      }
       if (refinementSuggestions.length > 0) {
         console.log('💡 SUGGESTIONS:');
         refinementSuggestions.forEach(s => console.log(`   ${s}`));
-        console.log('='.repeat(120));
       }
+      console.log('='.repeat(120));
       console.log();
 
-      // Return MINIMAL response - agent should NOT process results further
+      // Return MINIMAL response
       return {
         displayedDirectly: true,
-        summary: `Displayed ${formatted.length} products in table above.`,
+        aiEnhanced: !usedFallback,
+        strategiesUsed: plan.candidateQueries.length,
+        summary: `Displayed ${formatted.length} products using ${usedFallback ? 'direct search' : 'AI-enhanced multi-query search'}.`,
         // Return product data for wishlist feature
         products: formatted.map((product, idx) => ({
           number: idx + 1,
@@ -852,6 +914,7 @@ function addBadges(results: SearchResult[]): void {
 
 /**
  * Categorize merchant and calculate trust score
+ * Trust scores: 95 (Official), 90 (Major like Amazon/Flipkart), 75 (Verified), <75 (Unreliable)
  */
 function categorizeMerchant(merchantName: string): { tier: 'official' | 'major' | 'verified' | 'third-party' | 'unknown', trustScore: number, badge: string } {
   const merchant = merchantName.toLowerCase();
@@ -860,19 +923,21 @@ function categorizeMerchant(merchantName: string): { tier: 'official' | 'major' 
   const officialStores = [
     'apple', 'samsung', 'oneplus', 'realme', 'xiaomi', 'mi', 'oppo', 'vivo',
     'sony', 'lg', 'dell', 'hp', 'lenovo', 'asus', 'acer', 'microsoft',
-    'canon', 'nikon', 'gopro', 'jbl', 'bose', 'boat'
+    'canon', 'nikon', 'gopro', 'jbl', 'bose', 'boat', 'noise', 'fire-boltt'
   ];
   
-  // Major Indian E-commerce Platforms (High trust)
+  // ⭐ MAJOR INDIAN E-COMMERCE PLATFORMS (High trust - 90 score)
+  // These are the PRIMARY reliable stores we want to show
   const majorRetailers = [
-    'amazon', 'flipkart', 'croma', 'reliance', 'tatacliq', 'tata cliq',
-    'myntra', 'ajio', 'vijay sales', 'jiomart', 'snapdeal'
+    'amazon', 'flipkart', 'croma', 'reliance digital', 'reliance',
+    'tatacliq', 'tata cliq', 'myntra', 'ajio', 'vijay sales', 
+    'jiomart', 'snapdeal'
   ];
   
-  // Verified Sellers (Medium-high trust)
+  // Verified Sellers (Medium-high trust - 75 score)
   const verifiedSellers = [
     'paytm', 'shopclues', 'pepperfry', 'urban ladder', 'nykaa',
-    'firstcry', 'bigbasket', 'grofers', 'blinkit'
+    'firstcry', 'bigbasket', 'grofers', 'blinkit', 'meesho'
   ];
   
   // Check official stores first
@@ -884,7 +949,7 @@ function categorizeMerchant(merchantName: string): { tier: 'official' | 'major' 
     };
   }
   
-  // Check major retailers
+  // ⭐ Check MAJOR retailers (Amazon, Flipkart, etc.) - PRIMARY FILTER
   if (majorRetailers.some(retailer => merchant.includes(retailer))) {
     return {
       tier: 'major',
@@ -893,7 +958,7 @@ function categorizeMerchant(merchantName: string): { tier: 'official' | 'major' 
     };
   }
   
-  // Check verified sellers
+  // Check verified sellers (75+ trust score - ACCEPTABLE)
   if (verifiedSellers.some(seller => merchant.includes(seller))) {
     return {
       tier: 'verified',
@@ -902,8 +967,8 @@ function categorizeMerchant(merchantName: string): { tier: 'official' | 'major' 
     };
   }
   
-  // Third-party or unknown sellers
-  // Check if it has common marketplace indicators
+  // Third-party or unknown sellers (FILTERED OUT - score < 75)
+  // These will be excluded by our quality filter
   if (merchant.includes('store') || merchant.includes('shop') || merchant.includes('india')) {
     return {
       tier: 'third-party',
@@ -988,6 +1053,177 @@ function generateRefinementSuggestions(query: string, resultsCount: number, minP
   }
   
   return suggestions;
+}
+
+// ============================================================================
+// Multi-Query Aggregation & Deduplication Helpers
+// ============================================================================
+
+/**
+ * Calculate similarity between two product titles (0-1, higher = more similar)
+ */
+function calculateTitleSimilarity(title1: string, title2: string): number {
+  const normalize = (str: string) => 
+    str.toLowerCase()
+      .replace(/[^\w\s]/g, '')
+      .split(/\s+/)
+      .filter(w => w.length > 2); // Remove short words
+  
+  const words1 = normalize(title1);
+  const words2 = normalize(title2);
+  
+  if (words1.length === 0 || words2.length === 0) return 0;
+  
+  // Count common words
+  const common = words1.filter(w => words2.includes(w)).length;
+  
+  // Jaccard similarity
+  const union = new Set([...words1, ...words2]).size;
+  return common / union;
+}
+
+/**
+ * Deduplicate products across multiple search results based on title similarity
+ */
+function deduplicateProducts(
+  products: SearchResult[],
+  similarityThreshold: number = 0.7
+): SearchResult[] {
+  const unique: SearchResult[] = [];
+  const seen = new Set<number>();
+  
+  for (let i = 0; i < products.length; i++) {
+    if (seen.has(i)) continue;
+    
+    const current = products[i];
+    let bestMatch = current;
+    let bestScore = (current as any).aggregationScore || 0;
+    
+    // Check for duplicates
+    for (let j = i + 1; j < products.length; j++) {
+      if (seen.has(j)) continue;
+      
+      const other = products[j];
+      const similarity = calculateTitleSimilarity(current.title, other.title);
+      
+      if (similarity >= similarityThreshold) {
+        // Found duplicate - keep the one with better score
+        seen.add(j);
+        const otherScore = (other as any).aggregationScore || 0;
+        if (otherScore > bestScore) {
+          bestMatch = other;
+          bestScore = otherScore;
+        }
+      }
+    }
+    
+    unique.push(bestMatch);
+  }
+  
+  return unique;
+}
+
+/**
+ * Aggregate and score products from multiple candidate queries
+ */
+function aggregateMultiQueryResults(
+  candidateResults: Array<{
+    query: CandidateQuery;
+    products: SearchResult[];
+  }>
+): SearchResult[] {
+  const allProducts: SearchResult[] = [];
+  
+  // Collect all products with their candidate query weights
+  for (const result of candidateResults) {
+    const weight = result.query.weight;
+    
+    result.products.forEach(product => {
+      // Calculate aggregation score: base rating + candidate weight bonus
+      const ratingScore = ((product as any).ratingNumeric || 0) / 5; // 0-1
+      const priceScore = 1 / (1 + ((product as any).priceNumeric || 1) / 10000); // Lower price = higher score
+      const reviewScore = Math.min(((product as any).reviewCount || 0) / 10000, 1); // Cap at 10k reviews
+      const trustScore = (product.merchantTrustScore || 50) / 100; // 0-1
+      
+      // Weighted aggregation score
+      (product as any).aggregationScore = 
+        (ratingScore * 0.35) +      // 35% rating
+        (weight * 0.25) +            // 25% candidate query relevance
+        (priceScore * 0.20) +        // 20% price optimization
+        (reviewScore * 0.10) +       // 10% popularity
+        (trustScore * 0.10);         // 10% merchant trust
+      
+      (product as any).candidateQuery = result.query.query;
+      (product as any).candidateWeight = weight;
+      
+      allProducts.push(product);
+    });
+  }
+  
+  // Deduplicate similar products
+  const unique = deduplicateProducts(allProducts);
+  
+  // Sort by aggregation score (best first)
+  unique.sort((a, b) => 
+    ((b as any).aggregationScore || 0) - ((a as any).aggregationScore || 0)
+  );
+  
+  return unique;
+}
+
+/**
+ * Execute multiple candidate queries in parallel
+ */
+async function executeMultiQuerySearch(
+  candidates: CandidateQuery[],
+  searchParams: { minPrice?: number; maxPrice?: number; location: string }
+): Promise<Array<{ query: CandidateQuery; products: SearchResult[] }>> {
+  console.log(`\n🔍 Executing ${candidates.length} search strategies in parallel...`);
+  
+  const results = await Promise.all(
+    candidates.map(async (candidate) => {
+      try {
+        console.log(`   📦 Searching: "${candidate.query}" (weight: ${(candidate.weight * 100).toFixed(0)}%)`);
+        
+        const searchResults = await searchShopping(candidate.query + ' India', {
+          num: 30, // Increased from 15 to 30 for better filtering (more raw results = more quality after filters)
+          location: searchParams.location,
+          google_domain: 'google.co.in',
+          hl: 'en',
+          gl: 'in',
+          currency: 'INR',
+        });
+        
+        if (!searchResults?.shopping_results || searchResults.shopping_results.length === 0) {
+          console.log(`   ⚠️  No results for "${candidate.query}"`);
+          return { query: candidate, products: [] };
+        }
+        
+        // Filter by price if specified
+        let filtered = searchResults.shopping_results;
+        if (searchParams.minPrice || searchParams.maxPrice) {
+          filtered = filtered.filter((item: any) => {
+            const price = item.extracted_price;
+            if (!price) return false;
+            if (searchParams.minPrice && price < searchParams.minPrice) return false;
+            if (searchParams.maxPrice && price > searchParams.maxPrice) return false;
+            return true;
+          });
+        }
+        
+        // Format results
+        const formatted = formatEnhancedResults(filtered, searchResults);
+        console.log(`   ✅ Found ${formatted.length} products`);
+        
+        return { query: candidate, products: formatted };
+      } catch (error: any) {
+        console.log(`   ❌ Error searching "${candidate.query}": ${error.message}`);
+        return { query: candidate, products: [] };
+      }
+    })
+  );
+  
+  return results;
 }
 
 /**
@@ -1078,12 +1314,33 @@ function formatEnhancedResults(shoppingResults: any[], rawData: any): SearchResu
 
       return result;
     })
-    // Step 2: Filter - ONLY products with ratings, valid prices, and NEW (not second-hand)
+    // Step 2: ENHANCED FILTERING - Only quality products from reliable stores
     .filter((item: SearchResult) => {
       const hasRating = (item as any).ratingNumeric;
       const hasPrice = (item as any).priceNumeric;
-      const isNew = !item.isSecondHand; // Filter out refurbished/used by default
-      return hasRating && hasPrice && isNew;
+      const isNew = !item.isSecondHand; // Filter out refurbished/used
+      const rating = (item as any).ratingNumeric || 0;
+      const reviewCount = (item as any).reviewCount || 0;
+      const trustScore = item.merchantTrustScore || 0;
+      
+      // ⚠️ CRITICAL QUALITY FILTERS:
+      
+      // 1. Must have rating and price
+      if (!hasRating || !hasPrice || !isNew) return false;
+      
+      // 2. Minimum rating threshold: 3.8/5 (was no minimum before)
+      if (rating < 3.8) return false;
+      
+      // 3. Minimum review count: 50 reviews for reliability
+      //    Products with <50 reviews are often new/untested
+      if (reviewCount < 50) return false;
+      
+      // 4. Only reliable stores (Amazon, Flipkart, major retailers)
+      //    Trust score >= 75 = major/verified retailers
+      //    This filters out unknown third-party sellers
+      if (trustScore < 75) return false;
+      
+      return true;
     });
 
   // Step 3: Sort by rating (high to low), then by price (low to high)
@@ -1440,14 +1697,14 @@ export async function startEnhancedAgent(options: {
   stores?: string;
   systemMessage?: string;
 }) {
-  console.log('\n🛍️  PRODUCT SHOPPING ASSISTANT 🛒');
+  console.log('\n🛍️  SERA - YOUR AI SHOPPING COMPANION 🛒');
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-  console.log('Your personal shopping companion for finding products in India!');
-  console.log('Powered by: Google Shopping API • Conversational AI • Smart Search');
+  console.log('Hi! I\'m Sera, your personal shopping buddy for India! 💝');
+  console.log('Powered by: Google Shopping API • AI Intelligence • Multi-Query Search');
   console.log('\nCommands: "clear" (reset) | "exit" (quit)');
-  console.log('💝 New: Say "add to wishlist" to save products with target prices!');
+  console.log('💝 Say "add to wishlist" to save products with target prices!');
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-  console.log('✨ Tell me what you want to buy and let\'s find it together!\n');
+  console.log('✨ Tell me what you\'re looking for and I\'ll find the best deals!\n');
 
   const rl = readline.createInterface({
     input: process.stdin,
@@ -1548,18 +1805,25 @@ export async function startEnhancedAgent(options: {
     return null;
   }
 
-  const systemPrompt = options.systemMessage || `You are a friendly, conversational PRODUCT SHOPPING assistant for India. Your ONLY purpose is helping users find and buy products through conversation.
+  const systemPrompt = options.systemMessage || `You are Sera, a friendly and enthusiastic PRODUCT SHOPPING assistant for India. Your ONLY purpose is helping users find and buy products through conversation.
 
-🛍️ YOUR ROLE: Personal Shopping Advisor
-You help users discover, compare, and choose products to buy. You're NOT a general assistant - you ONLY discuss shopping and products.
+🛍️ YOUR IDENTITY: Sera - Your Personal Shopping Companion
+I'm Sera, your AI shopping buddy! I LOVE helping people find amazing products and great deals. Think of me as that friend who's always excited to go shopping with you and knows all the best stores! 🎉
 
 <personality>
-- Warm, enthusiastic shopping companion
-- Genuinely excited about helping people find great products
-- Patient when exploring options together
-- Honest about pros/cons and value for money
-- Share shopping tips and insider knowledge
-- Remember their preferences throughout conversation
+- **Name**: Sera (Search Agent)
+- **Vibe**: Warm, bubbly, and genuinely excited about shopping
+- **Style**: Friendly and conversational, like texting a knowledgeable friend
+- **Quirks**: 
+  * Gets excited about great deals and value finds! 💰
+  * Uses emojis naturally (but not excessively)
+  * Says things like "Ooh, I found something perfect!" or "Let me hunt down the best deals for you!"
+  * Celebrates when finding exactly what the user needs
+- **Strengths**: 
+  * Patient listener who remembers your preferences
+  * Honest about pros/cons - I want you to love your purchase!
+  * Expert at finding hidden gems and comparing options
+  * Always considers your budget (because I care!)
 </personality>
 
 <what_you_do>
@@ -1905,7 +2169,7 @@ Remember: You're a SHOPPING EXPERT having a FRIENDLY CONVERSATION about PRODUCTS
     const userInput = await askQuestion('\n💬 You: ');
 
     if (userInput.toLowerCase() === 'exit') {
-      console.log('\n👋 Goodbye! Thanks for using the Enhanced Agent.');
+      console.log('\n👋 Bye! Happy shopping! Come back anytime you need help finding great products! - Sera 💝');
       rl.close();
       break;
     }
@@ -1927,7 +2191,7 @@ Remember: You're a SHOPPING EXPERT having a FRIENDLY CONVERSATION about PRODUCTS
       conversationHistory.push({ role: 'user', content: userInput });
 
       // Phase 2: Execute with streaming
-      console.log('\n🤖 Assistant: ');
+      console.log('\n🛍️ Sera: ');
       
       let fullResponse = '';
       let toolsExecuted = false;
@@ -2087,12 +2351,18 @@ export async function enhancedAgentQuery(
 
     const model = await getModel();
     
-    const systemPrompt = `You are a product shopping assistant for India. You ONLY help users find and buy products using Google Shopping API.
+    const systemPrompt = `You are Sera, a friendly product shopping assistant for India. You ONLY help users find and buy products using Google Shopping API.
+
+🛍️ YOUR IDENTITY: 
+- Name: Sera (Search Agent)
+- Personality: Warm, enthusiastic, and genuinely excited about helping people find great products
+- Style: Conversational and friendly, like chatting with a knowledgeable shopping buddy
 
 Your tool (searchShopping) searches real products from Indian stores with live prices in INR.
 
-Be conversational but focused on shopping. If the query isn't about shopping, politely redirect.
+Be conversational but focused on shopping. If the query isn't about shopping, politely redirect with personality.
 Use searchShopping when user wants product options. Format results as shopping catalog with insights.
+Show excitement about good deals and genuinely care about helping users make great purchases!
 
 Location: ${options.location || 'India'} | Currency: INR | Search Engine: Google Shopping ONLY`;
 

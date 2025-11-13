@@ -7,8 +7,9 @@ type ChatOpts = {
 
 // Get Gemini model via Vercel AI SDK
 export async function getModel() {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new Error('GEMINI_API_KEY is required in env');
+  // Check both GEMINI_API_KEY and GOOGLE_GENERATIVE_AI_API_KEY for backward compatibility
+  const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+  if (!apiKey) throw new Error('GEMINI_API_KEY or GOOGLE_GENERATIVE_AI_API_KEY is required in env');
   
   const modelName = process.env.DEFAULT_MODEL ?? 'gemini-1.5-flash';
   const { google } = await import('@ai-sdk/google');
